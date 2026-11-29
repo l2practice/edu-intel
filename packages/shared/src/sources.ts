@@ -8,8 +8,8 @@ import type { Source } from "./schemas";
  */
 const robots = { checkedAt: null, allowed: null, note: null };
 
-type Seed = Omit<Source, "v" | "verification" | "robotsCheck" | "notes" | "relevanceFilter" | "programs" | "enabled"> &
-  Partial<Pick<Source, "notes" | "relevanceFilter" | "programs" | "robotsCheck" | "enabled">>;
+type Seed = Omit<Source, "v" | "verification" | "robotsCheck" | "notes" | "relevanceFilter" | "programs" | "enabled" | "runner"> &
+  Partial<Pick<Source, "notes" | "relevanceFilter" | "programs" | "robotsCheck" | "enabled" | "runner">>;
 
 const seed = (s: Seed): Source => ({
   v: 1,
@@ -19,6 +19,7 @@ const seed = (s: Seed): Source => ({
   relevanceFilter: true,
   programs: [],
   enabled: true,
+  runner: "worker",
   ...s,
 });
 

@@ -5,11 +5,11 @@ main = "src/index.ts"
 compatibility_date = "2025-11-01"
 compatibility_flags = ["nodejs_compat"]
 
-# Every 30 minutes (UTC). Each tick processes ≤ SCHEDULER_BATCH sources, so with 2 per tick
-# ~96 source checks/day are possible — enough for the per-source cadences in the registry.
-# Vietnam time = UTC+7; schedules are cadence-based, not wall-clock based.
+# Every 15 minutes (UTC). Each tick processes ≤ SCHEDULER_BATCH sources (default 1, to stay
+# inside the free plan's per-invocation CPU limit) → up to 96 source checks/day, enough for the
+# registry's cadences. Vietnam time = UTC+7; scheduling is cadence-based, not wall-clock based.
 [triggers]
-crons = ["*/30 * * * *"]
+crons = ["*/15 * * * *"]
 
 [vars]
 ENVIRONMENT = "production"
@@ -20,7 +20,7 @@ GEMINI_MODEL = "gemini-2.5-flash-lite"
 GEMINI_ENABLED = "false"
 QUOTA_MAX_CALLS_PER_DAY = "200"
 QUOTA_MAX_INPUT_TOKENS_PER_DAY = "400000"
-SCHEDULER_BATCH = "2"
+SCHEDULER_BATCH = "1"
 DRIVE_REDIRECT_URI = "https://eduintel-api.REPLACE.workers.dev/api/drive/callback"
 
 [env.local]
@@ -32,5 +32,5 @@ OWNER_UID = "local-owner"
 ALLOWED_ORIGIN = "http://localhost:5173"
 GEMINI_MODEL = "gemini-2.5-flash-lite"
 GEMINI_ENABLED = "false"
-SCHEDULER_BATCH = "2"
+SCHEDULER_BATCH = "1"
 # DEV_AUTH_BYPASS="true" may be set in .dev.vars for local runs only (refused in production).

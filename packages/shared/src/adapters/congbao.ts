@@ -42,7 +42,11 @@ export function parseCongbaoList(html: string, pageUrl: string, maxItems = 20): 
   let pos = html.indexOf(MARK);
   while (pos !== -1 && out.length < maxItems) {
     const next = html.indexOf(MARK, pos + MARK.length);
-    const block = html.slice(pos, next === -1 ? Math.min(html.length, pos + 60_000) : next);
+    let block = html.slice(pos, next === -1 ? Math.min(html.length, pos + 60_000) : next);
+    // Everything we need ends with the dates row (".bot" → "list--bt"); the remainder of a block
+    // is relation tables and download lists (~50 KB each). Cutting it keeps CPU within budget.
+    const cut = block.indexOf('class="list--bt"');
+    if (cut !== -1) block = block.slice(0, cut);
     const entry = parseBlock(block, pageUrl);
     if (entry) out.push(entry);
     pos = next;
@@ -68,7 +72,9 @@ function parseBlock(block: string, pageUrl: string): CongbaoEntry | null {
   const parsed = parseDocNumber(numberRaw);
   if (khM) evidence.push({ field: "number", quote: `Ký hiệu: ${numberRaw}` });
 
-  const text = htmlToText(block).replace(/\s+/g, " ");
+  // Only the ".middle"/".bot" region carries gazette + dates; skip the download menu above it.
+  const mid = block.indexOf('class="middle"');
+  const text = htmlToText(mid === -1 ? block : block.slice(mid)).replace(/\s+/g, " ");
   const gazM = /Công báo số\s*(\d+)\s*ngày\s*(\d{4}-\d{2}-\d{2})/.exec(text);
   if (gazM) evidence.push({ field: "gazette", quote: gazM[0] });
   const banM = /\[Ban hành:\s*(\d{1,2}\/\d{1,2}\/\d{4})\]/.exec(text);

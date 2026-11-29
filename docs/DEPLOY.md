@@ -1,0 +1,57 @@
+# Deployment checklist (manual — nothing here was deployed)
+
+> Do **not** enable billing on any project. Do not deploy until the owner approves.
+
+## 0. Prerequisites
+- Cloudflare account (Free), `npx wrangler login`.
+- Google account for Firebase (Spark) — a **dedicated** project, billing **not** linked.
+- Optional: a second Google Cloud project without billing for the Gemini API key (AI Studio).
+
+## 1. Firebase
+1. Create project → Authentication → enable **Google** provider. Add the Pages domain to *Authorized domains*.
+2. Firestore → create database (Native mode, region near Vietnam, e.g. `asia-southeast1`).
+3. Sign in once to the deployed web app (or Firebase console → Users) and copy the owner **UID**.
+4. Rules/indexes: replace `REPLACE_WITH_OWNER_FIREBASE_UID` in `firebase/firestore.rules`, then
+   `npx firebase-tools deploy --only firestore --project <id>` from `firebase/`.
+5. IAM → create service account `eduintel-worker` with **only** `roles/datastore.user`; create a JSON key (store it only as a Worker secret, then delete the local file).
+
+## 2. Worker (`apps/worker`)
+1. Edit `wrangler.toml` `[vars]`: `FIREBASE_PROJECT_ID`, `OWNER_UID`, `ALLOWED_ORIGIN` (exact Pages origin), `DRIVE_REDIRECT_URI`.
+2. Secrets (`npx wrangler secret put <NAME>`):
+
+| Secret | Required | Value |
+|---|---|---|
+| `GCP_SERVICE_ACCOUNT_JSON` | yes | full JSON of the service-account key |
+| `GEMINI_API_KEY` | for AI | AI Studio key from a project **without billing** |
+| `GOOGLE_OAUTH_CLIENT_ID` / `GOOGLE_OAUTH_CLIENT_SECRET` | for Drive | Web OAuth client; redirect URI = `DRIVE_REDIRECT_URI`; scope `drive.file` |
+| `TOKEN_ENC_KEY` | for Drive | `openssl rand -base64 32` |
+| `COLLECTOR_SECRET` | for collector | `openssl rand -base64 32` (same value in GitHub secret) |
+
+3. `npx wrangler deploy --dry-run --outdir dist` (bundle check) → `npx wrangler deploy`.
+4. Seed sources: in the app, **Quản lý nguồn → Nạp danh mục ứng viên**.
+5. Watch `npx wrangler tail` for a few cron ticks; check for `exceededCpu`. If a source exceeds CPU, set its `runner` to `collector`.
+6. AI: set `GEMINI_ENABLED="true"`, deploy, open **AI & hạn mức → Kiểm tra model khả dụng**; adjust `GEMINI_MODEL` if the default isn't listed.
+
+## 3. Web (`apps/web`) on Cloudflare Pages
+- Build command `npm ci && npm run build -w @eduintel/web`, output `apps/web/dist`, root `eduintel/`.
+- Env vars: `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID`, `VITE_API_BASE` (public identifiers only — never secrets).
+- SPA fallback: add `apps/web/public/_redirects` with `/* /index.html 200` if deep links 404.
+
+## 4. Google Drive OAuth
+- OAuth consent screen: External, **Testing**, add the owner as test user. Refresh tokens expire after ~7 days in Testing → the app shows "Kết nối lại". Publishing the app removes that limit; `drive.file` is a non-sensitive scope (verify current policy).
+
+## 5. Optional collector
+- Copy `collectors/python/github-workflow.example.yml` into a **private** repo's `.github/workflows/`; set secrets `EDUINTEL_API`, `EDUINTEL_COLLECTOR_SECRET`.
+
+## Acceptance smoke test (after deploy)
+1. Sign in with the owner account → Glance loads; a different Google account sees "Không có quyền truy cập".
+2. Sức khỏe nguồn → **Kiểm tra** Công báo and Tuổi Trẻ → both become *Đã xác minh*.
+3. Open a Công báo document → effective date shows with the quoted `[Hiệu lực: …]` evidence.
+4. Thông báo → reminders scheduled for future effective dates; run the cron twice → no duplicates.
+5. Công văn DNU → connect Drive → upload a PDF → download it back; the file sits in "EduIntel (riêng tư)" with no sharing.
+6. With AI enabled, analyse one news item → claims show quotes; AI & hạn mức counter increments.
+
+## Rollback
+- Worker: `npx wrangler deployments list` → `npx wrangler rollback <id>`; or set `GEMINI_ENABLED=false` / remove the cron trigger to stop background work immediately.
+- Pages: promote the previous deployment in the dashboard.
+- Data: Firestore has no free backups — export via Kho lưu trữ (JSON) before risky changes. Revoke Drive access at myaccount.google.com → Security → Third-party access.

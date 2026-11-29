@@ -40,6 +40,8 @@ export const Source = z.object({
   /** Robots/terms check outcome and when; free text note, never auto-asserted. */
   robotsCheck: z.object({ checkedAt: nInstant, allowed: z.boolean().nullable(), note: z.string().max(500).nullable() }),
   relevanceFilter: z.boolean().default(true),
+  /** Who fetches it: the Worker cron, or the optional Python collector (CPU-heavy/slow hosts). */
+  runner: z.enum(["worker", "collector"]).default("worker"),
   notes: z.string().max(1000).nullable().default(null),
 });
 export type Source = z.infer<typeof Source>;

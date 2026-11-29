@@ -1,0 +1,29 @@
+rules_version = '2';
+// EduIntel Firestore rules.
+// The web app never talks to Firestore directly: every read/write goes through the Worker,
+// which uses a service account (service credentials BYPASS these rules, so the Worker itself
+// verifies the Firebase ID token and owner UID on every request).
+// These rules therefore deny everything to clients, except optional read-only access by the
+// owner to non-secret owner data (useful for future offline/realtime features).
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Replace with the owner's Firebase Auth UID before deploying the rules.
+    function isOwner(uid) {
+      return request.auth != null && request.auth.uid == uid && uid == "REPLACE_WITH_OWNER_FIREBASE_UID";
+    }
+
+    // Default deny.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Owner may read (never write) a small set of owner-scoped collections.
+    match /users/{uid}/{col}/{doc} {
+      allow read: if isOwner(uid) && col in ['notifications', 'readStates', 'tasks', 'reminders'];
+      allow write: if false;
+    }
+    // Explicitly never readable from a client: encrypted Drive token and private doc metadata.
+    match /users/{uid}/secrets/{doc} { allow read, write: if false; }
+    match /users/{uid}/privateDocs/{doc} { allow read, write: if false; }
+  }
+}

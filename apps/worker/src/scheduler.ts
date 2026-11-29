@@ -69,7 +69,7 @@ export async function loadSources(store: DocStore): Promise<{ sources: Source[];
 /** Fair selection: enabled + supported + due, oldest nextDueAt first, bounded batch. */
 export function pickDue(sources: Source[], states: Map<string, SourceState>, now: Date, batch: number): Source[] {
   return sources
-    .filter((s) => s.enabled && SUPPORTED_ADAPTERS.includes(s.adapter) && s.verification !== "blocked" && s.verification !== "disabled")
+    .filter((s) => s.enabled && (s.runner ?? "worker") === "worker" && SUPPORTED_ADAPTERS.includes(s.adapter) && s.verification !== "blocked" && s.verification !== "disabled")
     .filter((s) => {
       const st = states.get(s.id);
       return !st?.nextDueAt || Date.parse(st.nextDueAt) <= now.getTime();
@@ -142,7 +142,7 @@ export async function cronTick(store: DocStore, env: Env, now: Date, fetchImpl?:
   report.leased = true;
   try {
     const { sources, states } = await loadSources(store);
-    const batch = intVar(env.SCHEDULER_BATCH, 2, 1, 6);
+    const batch = intVar(env.SCHEDULER_BATCH, 1, 1, 6);
     for (const s of pickDue(sources, states, now, batch)) {
       const out = await processSource(store, env, s, states.get(s.id), now, "worker_cron", undefined, fetchImpl);
       report.processed.push({ sourceId: s.id, outcome: out.check.outcome, itemsNew: out.check.itemsNew, error: out.check.error });

@@ -1,0 +1,22 @@
+# Optional: copy to .github/workflows/eduintel-collector.yml in a PRIVATE repository.
+# GitHub schedules are UTC, may be delayed or skipped under load, and share the account's
+# free minutes; nothing here has an SLA. The Worker cron remains the primary scheduler.
+name: eduintel-collector
+on:
+  schedule:
+    - cron: "17 */3 * * *"   # every 3 h at :17 UTC (= :17 past 07/10/13/... Vietnam time)
+  workflow_dispatch: {}
+permissions:
+  contents: read
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: python3 -I eduintel/collectors/python/collector.py --config eduintel/collectors/python/sources.json
+        env:
+          EDUINTEL_API: ${{ secrets.EDUINTEL_API }}
+          EDUINTEL_COLLECTOR_SECRET: ${{ secrets.EDUINTEL_COLLECTOR_SECRET }}

@@ -5,7 +5,7 @@ import {
   desiredReminders,
   docIdFor,
   type Evidence,
-  excerpt as makeExcerpt,
+  fnv1a64,
   foldVi,
   type Item,
   type LegalEvent,
@@ -56,7 +56,8 @@ async function newsEntry(source: Source, it: { title: string; link: string; publ
   if (!url) return null; // off-site or unsafe link: dropped, never fetched
   const rel = scoreRelevance(it.title, it.excerpt);
   if (source.relevanceFilter && rel.score < RELEVANCE_THRESHOLD) return null;
-  const ex = it.excerpt ? makeExcerpt(it.excerpt, 380) : null;
+  // parseFeed already returns plain text ≤ 300 chars; don't re-run HTML stripping (CPU budget).
+  const ex = it.excerpt ? it.excerpt.slice(0, 380) : null;
   const contentHash = await sha256Hex(`${it.title}\n${ex ?? ""}`);
   const id = await docIdFor("it", canonicalizeUrl(url));
   return {
@@ -65,7 +66,7 @@ async function newsEntry(source: Source, it: { title: string; link: string; publ
       contentHash, visibility: "public", region: regionOf(source), topics: rel.topics, relevance: rel.score, publishedAt: it.publishedAt, collectedAt: now,
       lastCheckedAt: now, lastChangedAt: null, aiAnalyzedAt: null, legal: null, version: 1, analysisId: null,
     },
-    clusterKey: await sha256Hex(foldVi(it.title).replace(/[^a-z0-9]+/g, " ").trim()),
+    clusterKey: fnv1a64(foldVi(it.title).replace(/[^a-z0-9]+/g, " ").trim()),
     evidence: [],
     events: [],
   };
@@ -81,7 +82,7 @@ async function legalEntry(source: Source, e: CongbaoEntry, now: string): Promise
   const evidence: Evidence[] = [];
   for (const ev of e.evidence) {
     evidence.push({
-      id: await docIdFor("evd", `${id}|${ev.field}|${ev.quote}`),
+      id: `evd_${id.slice(3)}_${ev.field}_${fnv1a64(ev.quote)}`,
       itemId: id,
       sourceUrl: source.url,
       quote: ev.quote,
@@ -100,16 +101,16 @@ async function legalEntry(source: Source, e: CongbaoEntry, now: string): Promise
   const status = suspicious ? "unknown" : deriveLegalStatus({ effectiveDate: e.effectiveDate, effectiveDateEvidenced: effEvidence.length > 0, today });
 
   const events: LegalEvent[] = [];
-  const mk = async (type: LegalEvent["type"], date: string | null, label: string, evIds: string[], review: boolean) => {
+  const mk = (type: LegalEvent["type"], date: string | null, label: string, evIds: string[], review: boolean) => {
     if (!date) return;
     events.push({
-      v: SCHEMA_VERSION, id: await docIdFor("ev", `${id}|${type}|`), itemId: id, type, date, provision: null, label, evidenceIds: evIds,
+      v: SCHEMA_VERSION, id: `ev_${id.slice(3)}_${type}`, itemId: id, type, date, provision: null, label, evidenceIds: evIds,
       verification: evIds.length ? "source_stated" : "unverified", needsOwnerReview: review || evIds.length === 0, createdAt: now, updatedAt: now,
     });
   };
-  await mk("issued", e.issuedDate, `Ban hành ${e.number ?? ""}`.trim(), evidenceFor("issuedDate"), false);
-  await mk("published", e.gazetteDate, `Đăng Công báo số ${e.gazetteIssue ?? "?"}`, evidenceFor("gazette"), false);
-  await mk("effective", e.effectiveDate, `Có hiệu lực: ${e.number ?? e.title.slice(0, 60)}`, effEvidence, suspicious);
+  mk("issued", e.issuedDate, `Ban hành ${e.number ?? ""}`.trim(), evidenceFor("issuedDate"), false);
+  mk("published", e.gazetteDate, `Đăng Công báo số ${e.gazetteIssue ?? "?"}`, evidenceFor("gazette"), false);
+  mk("effective", e.effectiveDate, `Có hiệu lực: ${e.number ?? e.title.slice(0, 60)}`, effEvidence, suspicious);
 
   return {
     item: {

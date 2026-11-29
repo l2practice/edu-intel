@@ -343,7 +343,7 @@ route("POST", "/api/sources/seed", async (c) => {
   return json({ created, total: SEED_SOURCES.length });
 });
 
-const SourcePatch = Source.pick({ name: true, url: true, cadenceMinutes: true, enabled: true, allowedHosts: true, notes: true, relevanceFilter: true, trustTier: true, region: true }).partial();
+const SourcePatch = Source.pick({ name: true, url: true, cadenceMinutes: true, enabled: true, allowedHosts: true, notes: true, relevanceFilter: true, trustTier: true, region: true, runner: true }).partial();
 
 route("PATCH", "/api/sources/:id", async (c, p) => {
   const patch = SourcePatch.parse(await readJson(c.req));

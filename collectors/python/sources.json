@@ -1,0 +1,6 @@
+[
+  { "id": "congbao_bgddt", "url": "https://congbao.chinhphu.vn/van-ban-dang-cong-bao/bo-giao-duc-va-dao-tao-c4.htm", "allowedHosts": ["congbao.chinhphu.vn"] },
+  { "id": "tuoitre_giaoduc", "url": "https://tuoitre.vn/rss/giao-duc.rss", "allowedHosts": ["tuoitre.vn"] },
+  { "id": "thanhnien_giaoduc", "url": "https://thanhnien.vn/rss/giao-duc.rss", "allowedHosts": ["thanhnien.vn"] },
+  { "id": "gdtd_home", "url": "https://giaoducthoidai.vn/rss/home.rss", "allowedHosts": ["giaoducthoidai.vn"] }
+]
