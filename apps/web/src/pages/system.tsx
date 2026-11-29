@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PlayCircle, Save } from "lucide-react";
 import { useState } from "react";
 import { Badge, Button, Card, cx, EmptyState, ErrorState, PageHeader, Skeleton, StatTile } from "../components/ui";
-import { ApiError, get, mode, patch, post } from "../lib/api";
+import { ApiError, api, get, mode, patch, post } from "../lib/api";
 import { clearLocalData } from "../lib/auth";
 import { appNow } from "../lib/clock";
 
@@ -171,6 +171,11 @@ interface Usage {
   configured: boolean;
   reason: string | null;
   model: string;
+  enabled: boolean;
+  keySource: "worker_secret" | "stored" | null;
+  keyLast4: string | null;
+  canStoreKey: boolean;
+  storageNote: string;
   policy: { maxCallsPerDay: number; maxInputTokensPerDay: number; stopAtFraction: number; resetTimeZone: string };
   window: { start: string; end: string };
   usage: { calls: number; estInputTokens: number; estOutputTokens: number; rateLimited: number; blockedUntil: string | null };
@@ -190,21 +195,10 @@ export function AiQuotaPage() {
   );
   return (
     <>
-      <PageHeader title="AI & hạn mức" subtitle="Gemini Developer API (gói miễn phí). Không có phương án trả phí dự phòng: khi gần hết hạn mức, hệ thống tự dừng và chờ chu kỳ sau. Tìm kiếm Google (grounding) đang tắt." scope="ai" />
+      <PageHeader title="AI & hạn mức" subtitle="Gemini Developer API (gói miễn phí). Không có phương án trả phí dự phòng: khi gần hết hạn mức, hệ thống tự dừng và chờ chu kỳ sau. Tìm kiếm Google (grounding) đang tắt." loadedAt={q.data?.asOf ?? null} />
       {q.isLoading ? <Skeleton /> : q.isError ? <ErrorState error={q.error} /> : u && (
         <div className="grid gap-4 lg:grid-cols-2">
-          <Card>
-            <h2 className="mb-2 font-semibold text-navy">Cấu hình</h2>
-            <dl className="grid gap-1 text-sm">
-              <div><dt className="inline text-muted">Trạng thái: </dt><dd className="inline">{u.configured ? <Badge tone="ok">Đã cấu hình</Badge> : <Badge tone="warn">{u.reason}</Badge>}</dd></div>
-              <div><dt className="inline text-muted">Model: </dt><dd className="inline"><code>{u.model}</code></dd></div>
-              <div><dt className="inline text-muted">Chu kỳ hạn mức: </dt><dd className="inline tabular">{formatVnDateTime(u.window.start)} → {formatVnDateTime(u.window.end)}</dd></div>
-              <div><dt className="inline text-muted">Múi giờ đặt lại (giả định, cần kiểm chứng): </dt><dd className="inline">{u.policy.resetTimeZone}</dd></div>
-            </dl>
-            <Button className="mt-3" onClick={() => models.mutate()} disabled={!u.configured || models.isPending || mode === "demo"}>Kiểm tra model khả dụng</Button>
-            {models.data && <p className={cx("mt-2 text-sm", models.data.ok ? "text-ok" : "text-bad")}>{models.data.message}{models.data.available?.length ? ` · Flash khả dụng: ${models.data.available.join(", ")}` : ""}</p>}
-            {models.isError && <p className="mt-2 text-sm text-bad">{models.error instanceof ApiError ? models.error.message : "Lỗi"}</p>}
-          </Card>
+          <AiSettingsCard u={u} onSaved={() => q.refetch()} models={models} />
           <Card>
             <h2 className="mb-2 font-semibold text-navy">Sử dụng ước tính hôm nay</h2>
             <div className="grid gap-3 text-sm">
@@ -219,6 +213,68 @@ export function AiQuotaPage() {
         </div>
       )}
     </>
+  );
+}
+
+function AiSettingsCard({ u, onSaved, models }: { u: Usage; onSaved: () => void; models: ReturnType<typeof useMutation<{ ok: boolean; message: string; available?: string[] }, Error, void>> }) {
+  const [key, setKey] = useState("");
+  const [model, setModel] = useState(u.model);
+  const save = useMutation({
+    mutationFn: (b: { apiKey?: string | null; model?: string; enabled?: boolean }) => api<{ configured: boolean; reason: string | null }>("PUT", "/api/ai/settings", b),
+    onSuccess: () => { setKey(""); onSaved(); },
+  });
+  const inp = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm md:h-9";
+  return (
+    <Card>
+      <h2 className="mb-2 font-semibold text-navy">Cấu hình AI (Gemini)</h2>
+      <div className="mb-3 flex flex-wrap items-center gap-2 text-sm">
+        {u.configured ? <Badge tone="ok">Sẵn sàng</Badge> : <Badge tone="warn">{u.reason}</Badge>}
+        {u.keyLast4 && <span className="text-muted">Khoá ••••{u.keyLast4} ({u.keySource === "worker_secret" ? "Worker secret" : "đã lưu từ giao diện"})</span>}
+      </div>
+      <form className="grid gap-3" onSubmit={(e) => { e.preventDefault(); save.mutate({ ...(key ? { apiKey: key } : {}), model }); }}>
+        <label className="grid gap-1 text-sm">
+          API key Gemini (Google AI Studio)
+          <input type="password" autoComplete="off" spellCheck={false} value={key} onChange={(e) => setKey(e.target.value)} placeholder={u.keyLast4 ? "Nhập khoá mới để thay" : "AIza…"} className={inp} disabled={!u.canStoreKey || u.keySource === "worker_secret"} />
+        </label>
+        <label className="grid gap-1 text-sm">
+          Model
+          {models.data?.available?.length ? (
+            <select value={model} onChange={(e) => setModel(e.target.value)} className={inp}>
+              {!models.data.available.includes(model) && <option value={model}>{model} (không còn khả dụng)</option>}
+              <option value="gemini-flash-lite-latest">gemini-flash-lite-latest (tự theo bản Flash-Lite mới nhất)</option>
+              <option value="gemini-flash-latest">gemini-flash-latest (tự theo bản Flash mới nhất)</option>
+              {models.data.available.filter((m) => !/-latest$/.test(m)).map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          ) : (
+            <>
+              <input value={model} onChange={(e) => setModel(e.target.value.trim())} className={inp} spellCheck={false} list="model-suggest" />
+              <datalist id="model-suggest">
+                <option value="gemini-flash-lite-latest" />
+                <option value="gemini-flash-latest" />
+              </datalist>
+              <span className="text-xs text-muted">Lưu khoá rồi bấm “Kiểm tra khoá & model” để chọn từ danh sách model khoá của bạn dùng được.</span>
+            </>
+          )}
+        </label>
+        <label className="flex min-h-11 items-center gap-2 text-sm">
+          <input type="checkbox" className="h-5 w-5" checked={u.enabled} onChange={(e) => save.mutate({ enabled: e.target.checked })} />
+          Bật AI (tự dừng khi gần hết hạn mức miễn phí)
+        </label>
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" variant="primary" disabled={save.isPending || (!key && model === u.model)}>Lưu</Button>
+          <Button onClick={() => models.mutate()} disabled={!u.keyLast4 || models.isPending}>Kiểm tra khoá & model</Button>
+          {u.keySource === "stored" && <Button variant="ghost" onClick={() => window.confirm("Xoá API key đã lưu?") && save.mutate({ apiKey: null })}>Xoá khoá</Button>}
+        </div>
+      </form>
+      {save.isError && <p className="mt-2 text-sm text-bad">{save.error instanceof ApiError ? save.error.message : "Lỗi"}</p>}
+      {models.data && <p className={cx("mt-2 text-sm", models.data.ok ? "text-ok" : "text-bad")}>{models.data.message}{models.data.available?.length ? ` · Model Flash khả dụng: ${models.data.available.join(", ")}` : ""}</p>}
+      {models.isError && <p className="mt-2 text-sm text-bad">{models.error instanceof ApiError ? models.error.message : "Lỗi"}</p>}
+      <ul className="mt-3 list-disc pl-5 text-xs text-muted">
+        <li>{u.storageNote} Khoá không bao giờ hiển thị lại, chỉ 4 ký tự cuối.</li>
+        <li>Lấy khoá tại aistudio.google.com → Get API key, nên dùng dự án <b>không bật thanh toán</b> để không thể phát sinh phí.</li>
+        <li>Chu kỳ hạn mức: {formatVnDateTime(u.window.start)} → {formatVnDateTime(u.window.end)} (giả định đặt lại theo giờ {u.policy.resetTimeZone}).</li>
+      </ul>
+    </Card>
   );
 }
 
@@ -274,6 +330,7 @@ export function SettingsPage() {
               ))}
             </div>
           </Card>
+          <DigestCard />
           <Card>
             <h2 className="mb-2 font-semibold text-navy">Dữ liệu trên thiết bị</h2>
             <p className="mb-2 text-sm text-muted">Ứng dụng chỉ lưu đệm giao diện (không lưu dữ liệu riêng tư). Đăng xuất sẽ xoá toàn bộ bộ nhớ đệm.</p>
@@ -282,6 +339,33 @@ export function SettingsPage() {
         </div>
       )}
     </>
+  );
+}
+
+function DigestCard() {
+  const prev = useMutation({ mutationFn: () => get<{ subject: string; html: string; counts: Record<string, number> }>("/api/digest/preview") });
+  return (
+    <Card className="lg:col-span-2">
+      <h2 className="mb-1 font-semibold text-navy">Bản tin email hằng ngày</h2>
+      <p className="text-sm text-muted">Mỗi sáng khoảng 06:30 (giờ Việt Nam), bạn nhận một email gồm: văn bản có hiệu lực hôm nay, văn bản hết hiệu lực hôm nay, văn bản và tin mới trong 24 giờ, thông báo các trường, các mốc trong 7 ngày tới, việc đến hạn và nguồn đang lỗi.</p>
+      <details className="mt-2 text-sm">
+        <summary className="cursor-pointer text-brand">Cách bật (5 phút, dùng Google Apps Script — miễn phí, gửi bằng Gmail của bạn)</summary>
+        <ol className="mt-2 list-decimal pl-5 text-muted">
+          <li>Đặt secret <code>DIGEST_SECRET</code> cho Worker: <code>npx wrangler secret put DIGEST_SECRET</code> (một chuỗi ngẫu nhiên dài).</li>
+          <li>Vào script.google.com → Dự án mới → dán nội dung <code>collectors/apps-script/DailyDigest.gs</code> và <code>appsscript.json</code>.</li>
+          <li>Project Settings → Script Properties: <code>EDUINTEL_API</code> = địa chỉ Worker, <code>DIGEST_SECRET</code> = cùng giá trị ở bước 1.</li>
+          <li>Chạy <code>testDigest</code> (cấp quyền) → kiểm tra hộp thư; rồi chạy <code>installDailyTrigger</code> một lần.</li>
+        </ol>
+      </details>
+      <Button className="mt-3" onClick={() => prev.mutate()} disabled={prev.isPending}>Xem trước bản tin hôm nay</Button>
+      {prev.isError && <p className="mt-2 text-sm text-bad">{prev.error instanceof ApiError ? prev.error.message : "Lỗi"}</p>}
+      {prev.data && (
+        <div className="mt-3">
+          <div className="mb-1 text-sm"><b>Tiêu đề:</b> {prev.data.subject}</div>
+          <iframe title="Xem trước email" sandbox="" srcDoc={prev.data.html} className="h-[520px] w-full rounded-lg border border-line bg-white" />
+        </div>
+      )}
+    </Card>
   );
 }
 

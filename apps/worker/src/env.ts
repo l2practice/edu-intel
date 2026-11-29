@@ -10,7 +10,7 @@ export interface Env {
   OWNER_UID: string;
   /** Exact origin of the web app, e.g. https://eduintel.pages.dev */
   ALLOWED_ORIGIN: string;
-  GEMINI_MODEL: string; // e.g. "gemini-2.5-flash-lite" — validated at runtime via models.list
+  GEMINI_MODEL: string; // e.g. "gemini-flash-lite-latest" (alias) — validated at runtime via models.list
   GEMINI_ENABLED: string; // "true" | "false"
   QUOTA_MAX_CALLS_PER_DAY?: string;
   QUOTA_MAX_INPUT_TOKENS_PER_DAY?: string;
@@ -28,6 +28,8 @@ export interface Env {
   TOKEN_ENC_KEY?: string;
   /** HMAC secret shared with the optional Python collector. */
   COLLECTOR_SECRET?: string;
+  /** Bearer secret for /api/digest/daily (same value stored in the Apps Script properties). */
+  DIGEST_SECRET?: string;
   /** Local only: bypass Firebase auth. Refused unless ENVIRONMENT === "local". */
   DEV_AUTH_BYPASS?: string;
 }

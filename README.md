@@ -50,6 +50,13 @@ npm run build && npx playwright test --trace off   # 1440 / 768 / 390 px
 python3 -I collectors/python/test_collector.py
 ```
 
+## Tính năng mới
+
+- **Bản tin email mỗi sáng** (~06:30): văn bản có/hết hiệu lực trong ngày, tin mới, thông báo các trường, mốc 7 ngày tới. Gửi bằng Google Apps Script qua Gmail của bạn; xem `collectors/apps-script/` và trang **Cài đặt**.
+- **Nhập API key Gemini** ngay trên trang **AI & hạn mức**.
+- **Tải PDF/DOCX trực tiếp** từ Công báo và nút **AI tóm tắt PDF**.
+- **Theo dõi 13 trường** (Đồng Nai, TP.HCM, ĐBSCL) qua RSS hoặc trang tin.
+
 ## Nguyên tắc chính
 
 - **Không phát sinh chi phí:** không bật billing, không có phương án trả phí dự phòng; AI mặc định tắt, tự dừng ở 80% hạn mức.

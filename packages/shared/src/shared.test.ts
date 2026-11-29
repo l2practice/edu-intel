@@ -27,6 +27,10 @@ import {
   parseDocNumber,
   parseFeed,
   parseFeedDate,
+  parseHtmlList,
+  policySignal,
+  extractArticleDate,
+  tooOld,
   planReminders,
   quotaWindow,
   reminderKey,
@@ -49,6 +53,9 @@ describe("time", () => {
   });
   it("parses Thanh Niên RFC822 with 2-digit year", () => {
     expect(parseFeedDate("Sun, 29 Nov 26 07:45:00 +0700")).toBe("2026-11-29T00:45:00.000Z");
+  });
+  it("parses zone-less ISO-like dates as Vietnam time (Báo Đồng Nai)", () => {
+    expect(parseFeedDate("2026-11-29 14:13:20")).toBe("2026-11-29T07:13:20.000Z");
   });
   it("parses GMT+7 suffix and ISO", () => {
     expect(parseFeedDate("Sun, 29 Nov 2026 11:59:36 GMT+7")).toBe("2026-11-29T04:59:36.000Z");
@@ -173,6 +180,9 @@ describe("Công báo adapter on live-captured fixture", () => {
     expect(e.title).toMatch(/^Thông tư số 90\/2026\/TT-BGDĐT/);
     expect(e.evidence.find((x) => x.field === "effectiveDate")?.quote).toBe("[Hiệu lực: 07/12/2026]");
     expect(e.evidence.find((x) => x.field === "issuedDate")?.quote).toBe("[Ban hành: 22/10/2026]");
+    // Direct official download links are kept (PDF + DOCX) so the owner can open the file at once.
+    expect(e.attachments.map((a) => a.label).sort()).toEqual(["TT-BGDĐT.docx", "TT-BGDĐT.pdf"]);
+    expect(e.attachments.every((a) => a.url.startsWith("https://g7.cdnchinhphu.vn/api/download/stream?"))).toBe(true);
   });
   it("finds Thông tư 83 (Chuẩn cơ sở giáo dục đại học)", () => {
     const e = entries.find((x) => x.number === "83/2026/TT-BGDĐT");
@@ -180,6 +190,69 @@ describe("Công báo adapter on live-captured fixture", () => {
   });
   it("returns [] for a changed layout instead of garbage", () => {
     expect(parseCongbaoList("<div class='new-layout'>…</div>", "https://congbao.chinhphu.vn/")).toEqual([]);
+  });
+});
+
+describe("html_list adapter on live-captured university pages", () => {
+  it("DNU (item cards with dates)", () => {
+    const r = parseHtmlList(fx("dnu-tin-tuc-nn.html"), "https://dnpu.edu.vn/tin-tuc-nn", ["dnpu.edu.vn"], { linkPattern: "^[a-z0-9-]+$", itemMarker: 'class="news-box' });
+    expect(r.length).toBeGreaterThanOrEqual(5);
+    expect(r[0]).toMatchObject({ title: "LỊCH THI HỌC KÌ 2 KHOÁ 15 HỆ ĐHCQ NĂM HỌC 2025- 2026", link: "https://dnpu.edu.vn/lich-thi-hoc-ki-2-khoa-15-he-dhcq-nam-hoc-2025-2026", publishedAt: "2026-06-11T03:41:00.000Z" });
+  });
+  it("TVU (link pattern only, unknown date stays null)", () => {
+    const r = parseHtmlList(fx("tvu-home.html"), "https://www.tvu.edu.vn/", ["tvu.edu.vn"], { linkPattern: "^/tin/[a-z0-9-]+" });
+    expect(r.length).toBeGreaterThan(10);
+    expect(r.every((x) => x.link.startsWith("https://www.tvu.edu.vn/tin/") && x.publishedAt === null)).toBe(true);
+  });
+  it("bad pattern or changed layout yields [] (never garbage)", () => {
+    expect(parseHtmlList("<a href='/x'>x</a>", "https://a.vn/", ["a.vn"], { linkPattern: "(" })).toEqual([]);
+    expect(parseHtmlList("<div>redesign</div>", "https://a.vn/", ["a.vn"], { linkPattern: "^/tin/" })).toEqual([]);
+  });
+  it("off-site links are dropped", () => {
+    const r = parseHtmlList('<a href="https://evil.example/tin/abc-def-ghi-jkl-mno">Một tiêu đề đủ dài để được tính là tin</a>', "https://www.tvu.edu.vn/", ["tvu.edu.vn"], { linkPattern: "/tin/" });
+    expect(r).toEqual([]);
+  });
+});
+
+describe("article date", () => {
+  it("prefers meta tags, then the first date after the title (not the header's today)", () => {
+    expect(extractArticleDate('<meta property="article:published_time" content="2026-11-18T08:00:00+07:00">', "x")).toBe("2026-11-18T01:00:00.000Z");
+    const page = `<header>Chủ nhật, 29/11/2026</header><nav>Kỷ niệm 44 năm Ngày Nhà giáo Việt Nam</nav><main><h1>Kỷ niệm 44 năm Ngày Nhà giáo Việt Nam (20/11/1982 – 20/11/2026): Giữ trọn đạo lý</h1><span>18-11-2026</span><p>Nội dung…</p></main>`;
+    // The title contains 20/11/1982 — the date right after the title text window is still chosen correctly.
+    const d = extractArticleDate(page, "Kỷ niệm 44 năm Ngày Nhà giáo Việt Nam (20/11/1982 – 20/11/2026): Giữ trọn đạo lý");
+    expect(d).toBe("2026-11-17T17:00:00.000Z"); // 18-11-2026 00:00 VN — not 1982, not today
+    expect(extractArticleDate("<p>không có ngày</p>", "Một tiêu đề đủ dài cho kiểm thử")).toBeNull();
+  });
+  it("tooOld hides items older than a year", () => {
+    const now = new Date("2026-11-29T00:00:00Z");
+    expect(tooOld("2025-11-01T00:00:00Z", now)).toBe(true);
+    expect(tooOld("2026-01-01T00:00:00Z", now)).toBe(false);
+    expect(tooOld(null, now)).toBe(false);
+  });
+});
+
+describe("policy signal", () => {
+  it("ranks news that cites legal instruments", () => {
+    const a = policySignal("Bộ GD&ĐT ban hành Thông tư 08/2026/TT-BGDĐT về chuẩn đầu ra ngoại ngữ");
+    expect(a.refs).toEqual(["08/2026/TT-BGDĐT"]);
+    expect(a.score).toBeGreaterThan(5);
+    expect(policySignal("Thu hồi Công văn số 6100/SGDĐT-KHTC ngày 12/10/2026").refs).toEqual(["6100/SGDĐT-KHTC"]);
+    expect(policySignal("Sinh viên đoạt giải hùng biện tiếng Anh").score).toBe(0);
+    // Another ministry's decision ranks lower than an education instrument.
+    expect(policySignal("Quyết định 806/QĐ-BNNMT").score).toBeLessThan(policySignal("Quyết định 806/QĐ-BGDĐT").score);
+  });
+  it("a legal instrument alone does not make a story about education", () => {
+    const t = "Đào tạo lại và đào tạo nâng cao cải thiện sinh kế bền vững cho người nghèo nông thôn";
+    const e = "Nghiên cứu thực trạng nghèo đa chiều dựa trên Quyết định số 806/QĐ-BNNMT năm 2026";
+    expect(scoreRelevance(t, e).score).toBe(0);
+  });
+  it("classifies admissions news by level and English programmes", () => {
+    const f = (x: string) => scoreRelevance(x).topics.filter((t) => t.startsWith("adm"));
+    expect(f("Trường ĐH Sư phạm TP.HCM công bố điểm chuẩn ngành Sư phạm tiếng Anh")).toEqual(["adm", "adm_bachelor", "adm_english"]);
+    expect(f("Thông báo tuyển sinh trình độ thạc sĩ năm 2027")).toEqual(["adm", "adm_master"]);
+    expect(f("HUTECH tuyển sinh đào tạo trình độ Tiến sĩ đợt 2")).toEqual(["adm", "adm_doctor"]);
+    expect(f("Xét tuyển đại học chính quy ngành Ngôn ngữ Anh 2027")).toEqual(["adm", "adm_bachelor", "adm_english"]);
+    expect(f("Hội diễn văn nghệ chào mừng 20/11")).toEqual([]);
   });
 });
 

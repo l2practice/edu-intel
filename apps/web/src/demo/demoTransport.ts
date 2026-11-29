@@ -8,16 +8,13 @@ import { SEED_SOURCES } from "@eduintel/shared";
 import { dispatch } from "@worker/api";
 import type { Env } from "@worker/env";
 import { errorResponse } from "@worker/http";
-import { emptyState } from "@worker/ingest";
-import { processSource } from "@worker/scheduler";
 import { MemoryStore } from "@worker/store/memory";
 import { COL } from "@worker/store/types";
-import congbao from "../../../../tests/fixtures/congbao-bgddt.html?raw";
-import thanhnien from "../../../../tests/fixtures/thanhnien.xml?raw";
-import tuoitre from "../../../../tests/fixtures/tuoitre.xml?raw";
+import snapshot from "./snapshot.json";
 import type { Transport } from "../lib/api";
 
-export const DEMO_CAPTURED_AT = "2026-11-29T05:00:00.000Z";
+/** Snapshot captured live from all runnable sources (apps/worker/scripts/capture-demo.ts). */
+export const DEMO_CAPTURED_AT: string = snapshot.capturedAt;
 /** Frozen demo clock (2 h after capture) so relative times and windows stay meaningful later. */
 export const DEMO_NOW = new Date(Date.parse(DEMO_CAPTURED_AT) + 2 * 3_600_000);
 
@@ -26,7 +23,7 @@ const env: Env = {
   FIREBASE_PROJECT_ID: "demo",
   OWNER_UID: "demo-owner",
   ALLOWED_ORIGIN: "http://localhost",
-  GEMINI_MODEL: "gemini-2.5-flash-lite",
+  GEMINI_MODEL: "gemini-flash-lite-latest",
   GEMINI_ENABLED: "false",
   DEV_AUTH_BYPASS: "true",
 };
@@ -35,26 +32,31 @@ let store: MemoryStore | null = null;
 
 async function seed(): Promise<MemoryStore> {
   const s = new MemoryStore();
+  s.load(snapshot.store as Record<string, Record<string, unknown>>);
+  // Sources added after the snapshot still appear (as not yet run).
   for (const src of SEED_SOURCES) await s.createIfAbsent(COL.sources, src.id, src as never);
-  const captured = new Date(DEMO_CAPTURED_AT);
-  const bodies: Record<string, string> = { congbao_bgddt: congbao, tuoitre_giaoduc: tuoitre, thanhnien_giaoduc: thanhnien };
-  for (const [id, body] of Object.entries(bodies)) {
-    const src = SEED_SOURCES.find((x) => x.id === id)!;
-    await processSource(s, env, src, emptyState(id), captured, "local_cli", body);
-  }
   return s;
 }
 
-/** Network fetch is disabled in demo: any attempt (refresh, AI) fails honestly. */
-const noNetwork = (async () => {
-  throw new Error("DEMO: không có kết nối mạng");
-}) as unknown as typeof fetch;
+/**
+ * DEMO network policy: only the Gemini API (with the key you typed, kept in this tab's memory) and
+ * the official gazette CDN are reachable; everything else fails honestly.
+ */
+const DEMO_HOSTS = ["generativelanguage.googleapis.com", "g7.cdnchinhphu.vn"];
+const noNetwork = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  if (!DEMO_HOSTS.includes(url.hostname)) throw new Error("DEMO: không có kết nối mạng");
+  return fetch(input, init);
+}) as typeof fetch;
 
 export function demoTransport(): Transport {
   return async (method, path, body) => {
     store ??= await seed();
     const url = new URL(`http://localhost${path}`);
-    const req = new Request(url, { method, headers: { "Content-Type": "application/json" }, body: body === undefined || method === "GET" ? undefined : JSON.stringify(body) });
+    const raw = body instanceof ArrayBuffer || body instanceof Blob;
+    const ctype = body instanceof Blob ? body.type || "application/octet-stream" : raw ? "application/octet-stream" : "application/json";
+    const payload = body === undefined || method === "GET" ? undefined : raw ? await new Response(body as BodyInit).arrayBuffer() : JSON.stringify(body);
+    const req = new Request(url, { method, headers: { "Content-Type": ctype, ...(payload instanceof ArrayBuffer ? { "Content-Length": String(payload.byteLength) } : {}) }, body: payload });
     try {
       return await dispatch({ req, env, store, url, now: DEMO_NOW, fetchImpl: noNetwork });
     } catch (e) {

@@ -42,6 +42,10 @@ export const Source = z.object({
   relevanceFilter: z.boolean().default(true),
   /** Who fetches it: the Worker cron, or the optional Python collector (CPU-heavy/slow hosts). */
   runner: z.enum(["worker", "collector"]).default("worker"),
+  /** Topics every item of this source gets (e.g. an admissions section → "adm"). */
+  defaultTopics: z.array(z.string().max(40)).max(10).default([]),
+  /** html_list adapter config: article link regex + optional item-card marker. */
+  listConfig: z.object({ linkPattern: z.string().min(1).max(300), itemMarker: z.string().max(200).nullable().optional() }).nullable().default(null),
   notes: z.string().max(1000).nullable().default(null),
 });
 export type Source = z.infer<typeof Source>;
@@ -139,6 +143,8 @@ export const Item = z.object({
   lastCheckedAt: nInstant,
   lastChangedAt: nInstant,
   aiAnalyzedAt: nInstant,
+  /** When we tried to read the publication date from the article page (html_list sources). */
+  dateProbedAt: nInstant.optional(),
   legal: z
     .object({
       identity: LegalIdentity,
@@ -333,6 +339,24 @@ export const PrivateDocument = z.object({
   number: z.string().max(100).nullable(),
   signatory: z.string().max(200).nullable(),
   issuedDate: nDate,
+  /** Trích yếu / subject line. */
+  subject: z.string().max(500).nullable().default(null),
+  /** Main deadline the document imposes (date-only, VN). Creates an owner task + reminders. */
+  deadline: nDate.default(null),
+  notes: z.string().max(4000).nullable().default(null),
+  /** Last AI extraction (suggestions; the owner applies them). */
+  extraction: z
+    .object({
+      model: z.string(),
+      createdAt: instant,
+      quoteCheck: z.literal("not_verifiable_file"),
+      fields: z.object({ number: z.string().nullable(), issuer: z.string().nullable(), signatory: z.string().nullable(), issuedDate: nDate, subject: z.string().nullable() }),
+      summary: z.array(z.string()),
+      deadlines: z.array(z.object({ date: dateOnly, task: z.string(), quote: z.string().nullable() })),
+      recipients: z.array(z.string()),
+    })
+    .nullable()
+    .default(null),
   uploadState: z.enum(["pending", "uploading", "stored", "failed"]),
   ocrState: z.enum(["not_needed", "unavailable", "pending", "done", "failed"]),
   archived: z.boolean(),

@@ -10,7 +10,7 @@ import { setFrozenNow } from "./lib/clock";
 import { isConfigured } from "./lib/config";
 import { DnuDocsPage, UniversitiesPage, BenchmarkPage } from "./pages/dnu";
 import { GlancePage } from "./pages/glance";
-import { ArchivePage, DongNaiPage, NewsPage, PolicyPage, SavedPage } from "./pages/lists";
+import { AdmissionsPage, ArchivePage, DongNaiPage, NewsPage, PolicyPage, SavedPage } from "./pages/lists";
 import { MatrixPage } from "./pages/matrix";
 import { AiQuotaPage, LogsPage, SettingsPage, SourceHealthPage, SourcesPage } from "./pages/system";
 import { AssistantPage, ChangesPage, DashboardPage, NotificationsPage, TasksPage } from "./pages/work";
@@ -59,7 +59,7 @@ export function App() {
     queryClient.clear();
     clearTransport();
     setFrozenNow(null);
-    window.location.href = "/";
+    window.location.href = import.meta.env.BASE_URL;
   };
 
   useEffect(() => {
@@ -125,7 +125,7 @@ export function App() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
+      <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, "") || "/"}>
         <Shell user={phase.user} onSignOut={phase.demo ? exitDemo : signOut}>
           <Routes>
             <Route path="/" element={<GlancePage />} />
@@ -134,6 +134,11 @@ export function App() {
             <Route path="/chinh-sach" element={<PolicyPage />} />
             <Route path="/dong-nai" element={<DongNaiPage />} />
             <Route path="/ma-tran" element={<MatrixPage />} />
+            <Route path="/tuyen-sinh" element={<Navigate to="/tuyen-sinh/anh" replace />} />
+            <Route path="/tuyen-sinh/anh" element={<AdmissionsPage level="anh" />} />
+            <Route path="/tuyen-sinh/cu-nhan" element={<AdmissionsPage level="cu-nhan" />} />
+            <Route path="/tuyen-sinh/thac-si" element={<AdmissionsPage level="thac-si" />} />
+            <Route path="/tuyen-sinh/tien-si" element={<AdmissionsPage level="tien-si" />} />
             <Route path="/thay-doi" element={<ChangesPage />} />
             <Route path="/cong-van-dnu" element={<DnuDocsPage />} />
             <Route path="/dai-hoc" element={<UniversitiesPage />} />

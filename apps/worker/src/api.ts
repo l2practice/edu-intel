@@ -11,6 +11,8 @@ import {
   type Evidence,
   type Item,
   keywordRank,
+  policySignal,
+  tooOld,
   type LegalEvent,
   type Notification,
   parseModelJson,
@@ -34,16 +36,22 @@ import {
   validateUpload,
   vnDateOf,
   addDays,
+  cloudAiDecision,
+  CONGBAO_ATTACHMENT_HOSTS,
+  docIdFor,
 } from "@eduintel/shared";
 import { z } from "zod";
 import { requireOwner } from "./auth";
-import { hmacVerify } from "./crypto";
+import { hmacSign, hmacVerify } from "./crypto";
+import { buildDigest } from "./digest";
 import * as drive from "./drive";
 import type { Env } from "./env";
-import { aiConfigured, analyzeItems, quotaPolicy, sourceDocFor, validateModel } from "./gemini";
+import { analyzeItems, analyzePdf, extractDocument, quotaPolicy, resolveAi, saveAiSettings, sourceDocFor, validateModel } from "./gemini";
+import { isLocalFile, isLocalSession, localDelete, localGet, localPut, localStart } from "./localFiles";
+import { safeFetchPdf } from "./fetcher";
 import { HttpError, json, readJson } from "./http";
 import { emptyState } from "./ingest";
-import { loadPrefs, loadSources, processSource, ruleFromPrefs, sourceSync, SUPPORTED_ADAPTERS } from "./scheduler";
+import { adapterSupported, loadPrefs, loadSources, processSource, ruleFromPrefs, sourceSync } from "./scheduler";
 import { COL, type DocStore, type WriteOp } from "./store/types";
 
 export interface Ctx {
@@ -105,14 +113,14 @@ const SCOPE_FILTERS: Record<string, (s: Source) => boolean> = {
 
 async function scopeStatuses(c: Ctx): Promise<Record<string, SyncStatus>> {
   const { sources, states } = await loadSources(c.store);
-  const enabled = sources.filter((s) => s.enabled && SUPPORTED_ADAPTERS.includes(s.adapter));
+  const enabled = sources.filter((s) => s.enabled && adapterSupported(s));
   const out: Record<string, SyncStatus> = {};
   for (const [scope, f] of Object.entries(SCOPE_FILTERS)) {
     out[scope] = aggregateSync(scope as SyncStatus["scope"], enabled.filter(f).map((s) => sourceSync(s, states.get(s.id), c.now)));
   }
   const pendingAi = (await c.store.query<Item>(COL.items, { where: [["aiAnalyzedAt", "==", null]], limit: 50 })).filter((i) => i.relevance >= 0.3).length;
   const usage = await c.store.get<UsageCounter>(COL.usage, emptyCounter(quotaPolicy(c.env), c.now).id);
-  const cfg = aiConfigured(c.env);
+  const cfg = await resolveAi(c.store, c.env);
   out.ai = {
     scope: "ai",
     state: !cfg.ok ? "never_synced" : usage?.data.blockedUntil && Date.parse(usage.data.blockedUntil) > c.now.getTime() ? "failed" : pendingAi > 0 ? "ai_pending" : "fresh",
@@ -141,6 +149,7 @@ route("GET", "/api/glance", async (c, _p, uid) => {
   const reads = await c.store.getMany<ReadState>(COL.readStates(uid), recent.map((i) => i.id));
   const nowMs = c.now.getTime();
   const visible = recent.filter((i) => {
+    if (i.kind !== "legal" && tooOld(i.publishedAt, c.now)) return false;
     const s = reads.get(i.id)?.snoozedUntil;
     return !s || Date.parse(s) <= nowMs;
   });
@@ -160,18 +169,37 @@ route("GET", "/api/glance", async (c, _p, uid) => {
     since,
     lastVisitAt: prefs.lastGlanceVisitAt,
     counts: { newSinceVisit: newSince.length, unread: unread.length, inWindow: visible.length, urgent: urgent.length },
-    newSinceVisit: newSince.slice(0, 30).map((i) => withRead(i, reads.get(i.id))),
-    byRegion: {
-      national: visible.filter((i) => i.region === "national").slice(0, 10).map((i) => withRead(i, reads.get(i.id))),
-      dong_nai: visible.filter((i) => i.region === "dong_nai").slice(0, 10).map((i) => withRead(i, reads.get(i.id))),
-      university: visible.filter((i) => i.kind === "university_notice").slice(0, 10).map((i) => withRead(i, reads.get(i.id))),
-    },
+    newSinceVisit: byPublished(newSince).slice(0, 30).map((i) => withRead(i, reads.get(i.id))),
+    byRegion: await regionLists(c, since),
     urgent,
     upcoming: upcomingOut.slice(0, 20),
     briefing,
     sync: (await scopeStatuses(c)).glance,
   });
 });
+
+/** Newest publication first; items with an unknown date go after dated ones. */
+function byPublished<T extends Item>(xs: T[]): T[] {
+  return [...xs].sort((a, b) => (b.publishedAt ?? "").localeCompare(a.publishedAt ?? "") || b.collectedAt.localeCompare(a.collectedAt));
+}
+
+/** Each Glance region card gets its own bounded query, so one busy feed can't crowd the others out. */
+async function regionLists(c: Ctx, since: string) {
+  const order = [{ field: "collectedAt", dir: "desc" as const }, { field: "id", dir: "desc" as const }];
+  const [nat, dn, uni] = await Promise.all([
+    c.store.query<Item>(COL.items, { where: [["region", "==", "national"]], orderBy: order, limit: 60 }),
+    c.store.query<Item>(COL.items, { where: [["region", "==", "dong_nai"]], orderBy: order, limit: 60 }),
+    c.store.query<Item>(COL.items, { where: [["kind", "==", "university_notice"]], orderBy: order, limit: 80 }),
+  ]);
+  const pick = (xs: Item[], f: (i: Item) => boolean) =>
+    byPublished(xs.filter((i) => f(i) && !tooOld(i.publishedAt, c.now) && (i.publishedAt ?? i.collectedAt) >= since)).slice(0, 10);
+  return {
+    // Quốc gia: official documents first, then education news.
+    national: [...pick(nat, (i) => i.kind === "legal"), ...pick(nat, (i) => i.kind === "news")].slice(0, 10),
+    dong_nai: pick(dn, (i) => i.kind !== "university_notice"),
+    university: pick(uni, () => true),
+  };
+}
 
 /** Never auto-marks anything read. Stores the snapshot time the client actually rendered. */
 route("POST", "/api/glance/visit", async (c, _p, uid) => {
@@ -190,7 +218,7 @@ function withRead(i: Item, r: ReadState | undefined) {
 /** Deterministic briefing from validated AI claims (no extra AI call, no unverified text). */
 async function buildBriefing(c: Ctx, items: Item[]) {
   const analysed = items.filter((i) => i.analysisId).sort((a, b) => b.relevance - a.relevance).slice(0, 6);
-  if (!analysed.length) return { generatedAt: c.now.toISOString(), points: [], note: aiConfigured(c.env).ok ? "Chưa có mục nào được AI phân tích trong khoảng thời gian này" : "AI chưa được cấu hình — chỉ hiển thị dữ liệu thu thập" };
+  if (!analysed.length) return { generatedAt: c.now.toISOString(), points: [], note: (await resolveAi(c.store, c.env)).ok ? "Chưa có mục nào được AI phân tích trong khoảng thời gian này" : "AI chưa được cấu hình — chỉ hiển thị dữ liệu thu thập" };
   const analyses = await c.store.getMany<{ output: { summary: { text: string; evidence: { sourceId: string; quote: string }[] }[]; relevance: { level: string } } }>(COL.analyses, analysed.map((i) => i.analysisId!));
   const points = analysed.flatMap((i) => {
     const a = analyses.get(i.analysisId!);
@@ -206,22 +234,45 @@ async function buildBriefing(c: Ctx, items: Item[]) {
 route("GET", "/api/items", async (c, _p, uid) => {
   const sp = c.url.searchParams;
   const limit = Math.min(Number(sp.get("limit") ?? 30) || 30, 100);
-  const where: [string, "==", unknown][] = [];
-  const kind = sp.get("kind");
-  if (kind) where.push(["kind", "==", kind]);
-  const region = sp.get("region");
-  if (region) where.push(["region", "==", region]);
   const cursor = sp.get("cursor");
-  const rows = await c.store.query<Item>(COL.items, { where, orderBy: [{ field: "collectedAt", dir: "desc" }, { field: "id", dir: "desc" }], limit: limit + 1, startAfter: cursor ? cursor.split("|") : undefined });
-  const page = rows.slice(0, limit);
-  const reads = await c.store.getMany<ReadState>(COL.readStates(uid), page.map((i) => i.id));
-  let out = page.map((i) => withRead(i, reads.get(i.id)));
+  const startAfter = cursor ? cursor.split("|") : undefined;
+  const order = [{ field: "collectedAt", dir: "desc" as const }, { field: "id", dir: "desc" as const }];
+  let rows: Item[];
+  if (sp.get("scope") === "dong_nai") {
+    // Đồng Nai education news: local sources (press + Sở GD&ĐT) plus national stories that
+    // mention Đồng Nai. University notices have their own tab. Two bounded queries, merged.
+    const [local, mentioned] = await Promise.all([
+      c.store.query<Item>(COL.items, { where: [["region", "==", "dong_nai"]], orderBy: order, limit: limit + 1, startAfter }),
+      c.store.query<Item>(COL.items, { where: [["topics", "array-contains", "dong_nai"]], orderBy: order, limit: limit + 1, startAfter }),
+    ]);
+    const seen = new Set<string>();
+    rows = [...local, ...mentioned]
+      .filter((i) => i.kind !== "university_notice" && (seen.has(i.id) ? false : (seen.add(i.id), true)))
+      .sort((a, b) => (b.collectedAt + b.id).localeCompare(a.collectedAt + a.id));
+  } else {
+    const where: [string, "==" | "array-contains", unknown][] = [];
+    if (sp.get("topic")) where.push(["topics", "array-contains", sp.get("topic")]);
+    const kind = sp.get("kind");
+    if (kind) where.push(["kind", "==", kind]);
+    const region = sp.get("region");
+    if (region) where.push(["region", "==", region]);
+    // A keyword search scans a bounded window of recent items (not just one page), then ranks.
+    rows = await c.store.query<Item>(COL.items, { where, orderBy: order, limit: sp.get("q") ? 500 : limit + 1, startAfter: sp.get("q") ? undefined : startAfter });
+  }
   const q = sp.get("q");
-  if (q) out = keywordRank(q, out.map((i) => ({ ...i, text: `${i.excerpt ?? ""} ${i.legal?.identity.number ?? ""}` })), limit);
+  // News/notices older than a year are hidden (legal documents stay: their effect may still run).
+  const fresh = rows.filter((i) => i.kind === "legal" || !tooOld(i.publishedAt, c.now));
+  const scoped = fresh;
+  const page = q
+    ? keywordRank(q, scoped.map((i) => ({ ...i, text: `${i.excerpt ?? ""} ${i.legal?.identity.number ?? ""}` })), limit)
+    : scoped.slice(0, limit);
+  const reads = await c.store.getMany<ReadState>(COL.readStates(uid), page.map((i) => i.id));
+  // Policy signal computed on read so older items benefit from rule updates.
+  let out = page.map((i) => ({ ...withRead(i, reads.get(i.id)), policy: policySignal(i.title, i.excerpt) }));
   if (sp.get("unread") === "1") out = out.filter((i) => !i.read);
   if (sp.get("saved") === "1") out = out.filter((i) => i.saved);
   const last = page.at(-1);
-  return json({ items: out, nextCursor: rows.length > limit && last ? `${last.collectedAt}|${last.id}` : null, asOf: c.now.toISOString() });
+  return json({ items: out, nextCursor: !q && rows.length > limit && last ? `${last.collectedAt}|${last.id}` : null, asOf: c.now.toISOString() });
 });
 
 route("GET", "/api/items/:id", async (c, p, uid) => {
@@ -326,7 +377,7 @@ route("GET", "/api/sources", async (c) => {
   const { sources, states } = await loadSources(c.store);
   return json({
     asOf: c.now.toISOString(),
-    sources: sources.map((s) => ({ ...s, state: states.get(s.id) ?? null, sync: sourceSync(s, states.get(s.id), c.now), adapterSupported: SUPPORTED_ADAPTERS.includes(s.adapter) })),
+    sources: sources.map((s) => ({ ...s, state: states.get(s.id) ?? null, sync: sourceSync(s, states.get(s.id), c.now), adapterSupported: adapterSupported(s) })),
   });
 });
 
@@ -343,7 +394,7 @@ route("POST", "/api/sources/seed", async (c) => {
   return json({ created, total: SEED_SOURCES.length });
 });
 
-const SourcePatch = Source.pick({ name: true, url: true, cadenceMinutes: true, enabled: true, allowedHosts: true, notes: true, relevanceFilter: true, trustTier: true, region: true, runner: true }).partial();
+const SourcePatch = Source.pick({ name: true, url: true, cadenceMinutes: true, enabled: true, allowedHosts: true, notes: true, relevanceFilter: true, trustTier: true, region: true, runner: true, listConfig: true }).partial();
 
 route("PATCH", "/api/sources/:id", async (c, p) => {
   const patch = SourcePatch.parse(await readJson(c.req));
@@ -361,12 +412,12 @@ route("PATCH", "/api/sources/:id", async (c, p) => {
 route("POST", "/api/refresh", async (c) => {
   const b = z.object({ sourceId: z.string().max(64).optional() }).parse(await readJson(c.req));
   const { sources, states } = await loadSources(c.store);
-  const targets = b.sourceId ? sources.filter((s) => s.id === b.sourceId) : sources.filter((s) => s.enabled && SUPPORTED_ADAPTERS.includes(s.adapter));
+  const targets = b.sourceId ? sources.filter((s) => s.id === b.sourceId) : sources.filter((s) => s.enabled && adapterSupported(s));
   if (!targets.length) throw new HttpError(404, "no_source");
   const THROTTLE_MS = 10 * 60_000;
   if (b.sourceId) {
     const s = targets[0]!;
-    if (!SUPPORTED_ADAPTERS.includes(s.adapter)) throw new HttpError(400, "adapter_not_supported", `Adapter ${s.adapter} chưa được hỗ trợ`);
+    if (!adapterSupported(s)) throw new HttpError(400, "adapter_not_supported", `Adapter ${s.adapter} chưa được hỗ trợ`);
     const st = states.get(s.id);
     if (st?.lastAttemptAt && c.now.getTime() - Date.parse(st.lastAttemptAt) < THROTTLE_MS) {
       return json({ queued: false, throttled: true, nextAllowedAt: new Date(Date.parse(st.lastAttemptAt) + THROTTLE_MS).toISOString() }, 429);
@@ -389,7 +440,7 @@ route("POST", "/api/refresh", async (c) => {
 route("POST", "/api/sources/:id/test", async (c, p) => {
   const s = await c.store.get<Source>(COL.sources, p.id!);
   if (!s) throw new HttpError(404, "not_found");
-  if (!SUPPORTED_ADAPTERS.includes(s.data.adapter)) return json({ ok: false, message: `Adapter ${s.data.adapter} chưa được hỗ trợ — chưa thể kiểm tra tự động` });
+  if (!adapterSupported(s.data)) return json({ ok: false, message: `Adapter ${s.data.adapter} chưa được hỗ trợ — chưa thể kiểm tra tự động` });
   const st = (await c.store.get<SourceState>(COL.sourceState, p.id!))?.data;
   const out = await processSource(c.store, c.env, s.data, st, c.now, "worker_manual", undefined, c.fetchImpl);
   return json({ ok: out.check.outcome !== "error", check: out.check });
@@ -446,11 +497,16 @@ route("DELETE", "/api/tasks/:id", async (c, p, uid) => {
 route("GET", "/api/ai/usage", async (c) => {
   const policy = quotaPolicy(c.env);
   const cur = (await c.store.get<UsageCounter>(COL.usage, emptyCounter(policy, c.now).id))?.data ?? emptyCounter(policy, c.now);
-  const cfg = aiConfigured(c.env);
+  const cfg = await resolveAi(c.store, c.env);
   return json({
     configured: cfg.ok,
     reason: cfg.ok ? null : cfg.reason,
-    model: c.env.GEMINI_MODEL,
+    model: cfg.model,
+    enabled: cfg.ok || cfg.enabled,
+    keySource: cfg.keySource,
+    keyLast4: cfg.keyLast4,
+    canStoreKey: !!c.env.TOKEN_ENC_KEY || c.env.ENVIRONMENT === "local",
+    storageNote: c.env.TOKEN_ENC_KEY ? "Khoá được mã hoá AES-GCM trên Worker; không bao giờ gửi lại trình duyệt." : c.env.ENVIRONMENT === "local" ? "Chế độ cục bộ/DEMO: khoá chỉ nằm trong bộ nhớ, mất khi tải lại trang." : "Worker chưa có TOKEN_ENC_KEY — chưa thể lưu khoá từ giao diện.",
     policy,
     window: quotaWindow(policy, c.now),
     usage: cur,
@@ -460,7 +516,58 @@ route("GET", "/api/ai/usage", async (c) => {
   });
 });
 
-route("GET", "/api/ai/models", async (c) => json(await validateModel(c.env, c.fetchImpl)));
+route("GET", "/api/ai/models", async (c) => json(await validateModel(c.store, c.env, c.fetchImpl)));
+
+/**
+ * AI summary of a legal item's official PDF. Body: empty → the Worker downloads the PDF from the
+ * item's attachment link; or raw PDF bytes (Content-Type: application/pdf) uploaded by the owner
+ * when the source server can't be reached server-side.
+ */
+route("POST", "/api/ai/analyze-pdf/:id", async (c, p, uid) => {
+  const it = await c.store.get<Item>(COL.items, p.id!);
+  if (!it) throw new HttpError(404, "not_found");
+  let pdf: Uint8Array;
+  if ((c.req.headers.get("Content-Type") ?? "").startsWith("application/pdf")) {
+    const len = Number(c.req.headers.get("Content-Length") ?? "0");
+    if (len > 15 * 1024 * 1024) throw new HttpError(413, "payload_too_large", "PDF lớn hơn 15 MB");
+    pdf = new Uint8Array(await c.req.arrayBuffer());
+  } else {
+    const att = it.data.legal?.attachments.find((a) => /\.pdf$/i.test(a.label)) ?? it.data.legal?.attachments.find((a) => /pdf/i.test(a.url));
+    if (!att) return json({ ok: false, needUpload: true, message: "Văn bản này chưa có link PDF — hãy chọn tệp PDF để tải lên" });
+    try {
+      pdf = await safeFetchPdf(att.url, { allowedHosts: CONGBAO_ATTACHMENT_HOSTS, fetchImpl: c.fetchImpl });
+    } catch (e) {
+      return json({ ok: false, needUpload: true, message: `Máy chủ không tải được PDF (${e instanceof Error ? e.message : "lỗi"}). Hãy bấm “Tải PDF”, rồi chọn tệp vừa tải để AI đọc.` });
+    }
+  }
+  return json(await analyzePdf(c.store, c.env, it.data, pdf, { now: c.now, uid, fetchImpl: c.fetchImpl }));
+});
+
+/**
+ * In-app PDF viewing for public legal items: the Worker fetches the official attachment (same SSRF
+ * rules) and serves it inline. If the source can't be reached server-side (e.g. the gazette CDN's
+ * broken TLS chain) the client falls back to embedding the official URL directly.
+ */
+route("GET", "/api/items/:id/file", async (c, p) => {
+  const it = await c.store.get<Item>(COL.items, p.id!);
+  const att = it?.data.legal?.attachments.filter((a) => /\.pdf$/i.test(a.label))[Number(c.url.searchParams.get("n") ?? 0)];
+  if (!att) throw new HttpError(404, "no_pdf", "Văn bản này không có tệp PDF");
+  try {
+    const bytes = await safeFetchPdf(att.url, { allowedHosts: CONGBAO_ATTACHMENT_HOSTS, fetchImpl: c.fetchImpl });
+    return new Response(bytes as unknown as BodyInit, { headers: { "Content-Type": "application/pdf", "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(att.label)}`, "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff" } });
+  } catch (e) {
+    throw new HttpError(502, "pdf_unreachable", `Máy chủ không tải được PDF (${e instanceof Error ? e.message : "lỗi"})`);
+  }
+});
+
+/** Owner sets the Gemini key/model/enabled from the UI. The key is write-only. */
+route("PUT", "/api/ai/settings", async (c) => {
+  const b = z.object({ apiKey: z.string().max(200).nullable().optional(), model: z.string().max(80).optional(), enabled: z.boolean().optional() }).parse(await readJson(c.req));
+  await saveAiSettings(c.store, c.env, b, c.now);
+  await c.store.commit([audit("owner", "ai_settings_update", null, Object.keys(b).map((k) => (k === "apiKey" ? (b.apiKey === null ? "apiKey:removed" : "apiKey:set") : k)).join(","), c.now)]);
+  const cfg = await resolveAi(c.store, c.env);
+  return json({ configured: cfg.ok, reason: cfg.ok ? null : cfg.reason, keyLast4: cfg.keyLast4, keySource: cfg.keySource, model: cfg.model });
+});
 
 route("POST", "/api/ai/analyze", async (c, _p, uid) => {
   const b = z.object({ itemIds: z.array(z.string().max(80)).min(1).max(10) }).parse(await readJson(c.req));
@@ -476,7 +583,7 @@ route("POST", "/api/assistant", async (c) => {
   const ranked = keywordRank(b.question, pool.map((i) => ({ ...i, text: `${i.excerpt ?? ""} ${i.legal?.identity.number ?? ""} ${i.topics.join(" ")}` })), 6);
   const docs: AiSourceDoc[] = await Promise.all(ranked.map((i) => sourceDocFor(c.store, i)));
   const retrieved = ranked.map((i) => ({ itemId: i.id, title: i.title, url: i.canonicalUrl }));
-  const cfg = aiConfigured(c.env);
+  const cfg = await resolveAi(c.store, c.env);
   if (!cfg.ok || !docs.length) return json({ mode: "retrieval_only", reason: !cfg.ok ? cfg.reason : "Không tìm thấy tài liệu liên quan", retrieved, answer: null });
   const prompt = buildAssistantPrompt(b.question, docs);
   const policy = quotaPolicy(c.env);
@@ -488,12 +595,12 @@ route("POST", "/api/assistant", async (c) => {
   await c.store.commit([{ type: "set", col: COL.usage, id: next.id, data: next as unknown as Record<string, unknown> }]);
   const r = await (c.fetchImpl ?? fetch)(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent`, {
     method: "POST",
-    headers: { "x-goog-api-key": c.env.GEMINI_API_KEY!, "Content-Type": "application/json" },
-    body: JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] }, contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", responseSchema: assistantResponseSchema(), temperature: 0.2, maxOutputTokens: 2048 } }),
+    headers: { "x-goog-api-key": cfg.key, "Content-Type": "application/json" },
+    body: JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] }, contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", responseSchema: assistantResponseSchema(), temperature: 0.2, maxOutputTokens: 8192 } }),
   });
   if (!r.ok) return json({ mode: "retrieval_only", reason: r.status === 429 ? "Gemini đang giới hạn tốc độ (429)" : `Gemini lỗi HTTP ${r.status}`, retrieved, answer: null });
   const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
-  const parsed = AssistantOutput.safeParse(parseModelJson(j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? ""));
+  const parsed = AssistantOutput.safeParse(parseModelJson(j.candidates?.[0]?.content?.parts?.filter((p) => !(p as { thought?: boolean }).thought).map((p) => p.text ?? "").join("") ?? ""));
   if (!parsed.success) return json({ mode: "retrieval_only", reason: "Kết quả AI sai định dạng", retrieved, answer: null });
   const v = validateAssistant(parsed.data, docs);
   return json({ mode: "ai", retrieved, answer: v.output, droppedUnverifiedClaims: v.dropped });
@@ -581,9 +688,11 @@ route("POST", "/api/docs", async (c, _p, uid) => {
   const doc: PrivateDocument = {
     v: SCHEMA_VERSION, id, uid, driveFileId: null, fileName: b.fileName, mimeType: b.mimeType, sizeBytes: b.sizeBytes, sha256: b.sha256, classification: b.classification,
     cloudAiAuthorized: false, category: b.category ?? null, year: b.year ?? null, unit: b.unit ?? null, issuer: null, number: null, signatory: null, issuedDate: null,
+    subject: null, deadline: null, notes: null, extraction: null,
     uploadState: "uploading", ocrState: b.mimeType.startsWith("image/") ? "unavailable" : "not_needed", archived: false, createdAt: c.now.toISOString(), updatedAt: c.now.toISOString(),
   };
-  const session = await drive.startResumable(c.store, c.env, uid, doc, c.fetchImpl);
+  const local = (await drive.driveStatus(c.store, c.env, uid)).state === "local_memory";
+  const session = local ? localStart(id, b.sizeBytes) : await drive.startResumable(c.store, c.env, uid, doc, c.fetchImpl);
   await c.store.commit([
     { type: "set", col: COL.privateDocs(uid), id, data: { ...doc, uploadSession: session } as unknown as Record<string, unknown> },
     audit("owner", "doc_upload_start", id, `${b.mimeType} ${b.sizeBytes}B ${b.classification}`, c.now),
@@ -594,13 +703,15 @@ route("POST", "/api/docs", async (c, _p, uid) => {
 route("PUT", "/api/docs/:id/chunk", async (c, p, uid) => {
   const rec = await c.store.get<PrivateDocument & { uploadSession?: string }>(COL.privateDocs(uid), p.id!);
   if (!rec?.data.uploadSession) throw new HttpError(404, "no_upload_session");
-  const start = Number(c.req.headers.get("X-Upload-Offset"));
+  // Offset from the header or ?offset= (browsers' fetch wrappers may not forward custom headers).
+  const rawOffset = c.req.headers.get("X-Upload-Offset") ?? c.url.searchParams.get("offset");
+  const start = rawOffset === null || rawOffset === "" ? Number.NaN : Number(rawOffset);
   if (!Number.isInteger(start) || start < 0 || start >= rec.data.sizeBytes) throw new HttpError(400, "bad_offset");
   const body = await c.req.arrayBuffer();
   if (body.byteLength === 0 || body.byteLength > 8 * 1024 * 1024) throw new HttpError(400, "bad_chunk");
   if (start + body.byteLength < rec.data.sizeBytes && body.byteLength % (256 * 1024) !== 0) throw new HttpError(400, "chunk_not_aligned");
   try {
-    const r = await drive.putChunk(c.store, c.env, uid, rec.data.uploadSession, body, start, rec.data.sizeBytes, c.fetchImpl);
+    const r = isLocalSession(rec.data.uploadSession) ? localPut(rec.data.uploadSession, body, start) : await drive.putChunk(c.store, c.env, uid, rec.data.uploadSession, body, start, rec.data.sizeBytes, c.fetchImpl);
     if (r.done) {
       await c.store.commit([{ type: "merge", col: COL.privateDocs(uid), id: p.id!, data: { driveFileId: r.fileId, uploadState: "stored", uploadSession: null, updatedAt: c.now.toISOString() } }]);
       return json({ done: true });
@@ -613,24 +724,78 @@ route("PUT", "/api/docs/:id/chunk", async (c, p, uid) => {
 });
 
 route("PATCH", "/api/docs/:id", async (c, p, uid) => {
-  const b = PrivateDocument.pick({ classification: true, cloudAiAuthorized: true, category: true, year: true, unit: true, issuer: true, number: true, signatory: true, issuedDate: true, archived: true, fileName: true }).partial().parse(await readJson(c.req));
+  const b = PrivateDocument.pick({ classification: true, cloudAiAuthorized: true, category: true, year: true, unit: true, issuer: true, number: true, signatory: true, issuedDate: true, archived: true, fileName: true, subject: true, deadline: true, notes: true }).partial().parse(await readJson(c.req));
   const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), p.id!);
   if (!cur) throw new HttpError(404, "not_found");
   const next = { ...cur.data, ...b, updatedAt: c.now.toISOString() };
   // Confidential files can never carry a cloud-AI authorisation.
   if (next.classification === "confidential") next.cloudAiAuthorized = false;
-  await c.store.commit([{ type: "set", col: COL.privateDocs(uid), id: p.id!, data: next as unknown as Record<string, unknown> }, audit("owner", "doc_update", p.id!, Object.keys(b).join(","), c.now)]);
+  const ops: WriteOp[] = [{ type: "set", col: COL.privateDocs(uid), id: p.id!, data: next as unknown as Record<string, unknown> }, audit("owner", "doc_update", p.id!, Object.keys(b).join(","), c.now)];
+  if ("deadline" in b) ops.push(...(await deadlineTaskOps(c, uid, next)));
+  await c.store.commit(ops);
   return json(next);
+});
+
+/** A document deadline is mirrored as one owner task (id task_doc_<docId>) so it gets reminders. */
+async function deadlineTaskOps(c: Ctx, uid: string, d: PrivateDocument): Promise<WriteOp[]> {
+  const id = `task_doc_${d.id}`;
+  const cur = (await c.store.get<Task>(COL.tasks(uid), id))?.data;
+  if (!d.deadline) return cur && cur.status !== "done" ? [{ type: "merge", col: COL.tasks(uid), id, data: { status: "dismissed", updatedAt: c.now.toISOString() } }] : [];
+  const t: Task = {
+    v: SCHEMA_VERSION, id, uid, title: `Hạn công văn: ${d.subject ?? d.number ?? d.fileName}`.slice(0, 300), notes: d.number ? `Số ${d.number}${d.issuer ? ` — ${d.issuer}` : ""}` : null,
+    dueDate: d.deadline, priority: "high", status: cur?.status === "done" ? "done" : cur?.status ?? "todo", snoozedUntil: null, evidenceItemIds: [d.id], origin: "owner",
+    createdAt: cur?.createdAt ?? c.now.toISOString(), updatedAt: c.now.toISOString(),
+  };
+  return [{ type: "set", col: COL.tasks(uid), id, data: t as unknown as Record<string, unknown> }];
+}
+
+/** AI extraction for an uploaded document, behind the privacy gate. Results are suggestions. */
+route("POST", "/api/docs/:id/analyze", async (c, p, uid) => {
+  const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), p.id!);
+  if (!cur?.data.driveFileId) throw new HttpError(404, "not_found");
+  const d = cur.data;
+  const prefs = await loadPrefs(c.store, uid);
+  const gate = cloudAiDecision(d, prefs);
+  if (!gate.allowed) {
+    const why = { confidential: "Tài liệu Mật không bao giờ được gửi tới AI đám mây. Hãy nhập thông tin thủ công.", not_authorized: "Hãy tick “Tôi xác nhận được phép xử lý tệp này bằng AI” cho tệp này trước.", privacy_not_acknowledged: "Hãy bật quyền AI cho tài liệu Nội bộ trong Cài đặt (sau khi đọc chính sách dữ liệu)." }[gate.reason];
+    return json({ ok: false, message: why });
+  }
+  if (!(d.mimeType === "application/pdf" || d.mimeType.startsWith("image/"))) return json({ ok: false, message: "AI hiện đọc được PDF và ảnh; với DOCX/XLSX hãy lưu thành PDF rồi tải lên." });
+  let bytes: Uint8Array;
+  if (isLocalFile(d.driveFileId)) {
+    const b = localGet(d.driveFileId!);
+    if (!b) return json({ ok: false, message: "Tệp tạm đã mất (trang đã tải lại) — hãy tải lên lại." });
+    bytes = b;
+  } else bytes = new Uint8Array(await (await drive.downloadFile(c.store, c.env, uid, d.driveFileId!, c.fetchImpl)).arrayBuffer());
+  const r = await extractDocument(c.store, c.env, d, bytes, { now: c.now, fetchImpl: c.fetchImpl });
+  if (!r.ok) return json(r);
+  const ops: WriteOp[] = [
+    { type: "merge", col: COL.privateDocs(uid), id: d.id, data: { extraction: r.extraction, updatedAt: c.now.toISOString() } },
+    audit("owner", "doc_ai_extract", d.id, `${r.extraction.deadlines.length} deadlines`, c.now),
+  ];
+  // Deadlines become PROPOSED tasks; the owner accepts them in Việc cần làm.
+  for (const dl of r.extraction.deadlines) {
+    const id = await docIdFor("task", `${d.id}|${dl.date}|${dl.task}`);
+    ops.push({ type: "set", col: COL.tasks(uid), id, data: { v: SCHEMA_VERSION, id, uid, title: dl.task.slice(0, 300), notes: `Từ công văn ${d.number ?? d.fileName}${dl.quote ? ` — “${dl.quote}”` : ""}`.slice(0, 4000), dueDate: dl.date, priority: "high", status: "proposed", snoozedUntil: null, evidenceItemIds: [d.id], origin: "ai_suggested", createdAt: c.now.toISOString(), updatedAt: c.now.toISOString() } });
+  }
+  await c.store.commit(ops);
+  return json({ ok: true, message: `Đã trích xuất: ${r.extraction.summary.length} ý tóm tắt, ${r.extraction.deadlines.length} hạn (đã thêm vào Việc cần làm, chờ bạn chấp nhận).`, extraction: r.extraction });
 });
 
 route("GET", "/api/docs/:id/download", async (c, p, uid) => {
   const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), p.id!);
   if (!cur?.data.driveFileId) throw new HttpError(404, "not_found");
-  const r = await drive.downloadFile(c.store, c.env, uid, cur.data.driveFileId, c.fetchImpl);
-  return new Response(r.body, {
+  let bodyOut: BodyInit | null;
+  if (isLocalFile(cur.data.driveFileId)) {
+    const bytes = localGet(cur.data.driveFileId);
+    if (!bytes) throw new HttpError(410, "local_file_gone", "Tệp tạm đã mất (trang đã tải lại)");
+    bodyOut = bytes as unknown as BodyInit;
+  } else bodyOut = (await drive.downloadFile(c.store, c.env, uid, cur.data.driveFileId, c.fetchImpl)).body;
+  const inline = c.url.searchParams.get("inline") === "1" && (cur.data.mimeType === "application/pdf" || cur.data.mimeType.startsWith("image/"));
+  return new Response(bodyOut, {
     headers: {
       "Content-Type": cur.data.mimeType,
-      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(cur.data.fileName)}`,
+      "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(cur.data.fileName)}`,
       "Cache-Control": "no-store, private",
       "X-Content-Type-Options": "nosniff",
       "Content-Security-Policy": "sandbox",
@@ -642,10 +807,38 @@ route("DELETE", "/api/docs/:id", async (c, p, uid) => {
   if (c.url.searchParams.get("confirm") !== p.id) throw new HttpError(400, "confirmation_required", "Cần xác nhận bằng mã tài liệu");
   const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), p.id!);
   if (!cur) throw new HttpError(404, "not_found");
-  if (cur.data.driveFileId) await drive.trashFile(c.store, c.env, uid, cur.data.driveFileId, c.fetchImpl);
+  if (isLocalFile(cur.data.driveFileId)) localDelete(cur.data.driveFileId!);
+  else if (cur.data.driveFileId) await drive.trashFile(c.store, c.env, uid, cur.data.driveFileId, c.fetchImpl);
+  // Linked deadline task goes too.
+  await c.store.commit([{ type: "delete", col: COL.tasks(uid), id: `task_doc_${p.id}` }]);
   await c.store.commit([{ type: "delete", col: COL.privateDocs(uid), id: p.id! }, audit("owner", "doc_delete", p.id!, "moved to Drive trash", c.now)]);
   return json({ ok: true, note: "Tệp đã được chuyển vào Thùng rác của Google Drive" });
 });
+
+// ───────────────────────── Daily email digest ─────────────────────────
+
+route("GET", "/api/digest/preview", async (c) => json(await buildDigest(c.store, c.env, c.now, c.env.ALLOWED_ORIGIN)));
+
+/**
+ * Called once a day by the owner's Google Apps Script, which emails the result with the owner's
+ * own Gmail (MailApp). Auth: `Authorization: Bearer <DIGEST_SECRET>`, compared in constant time.
+ */
+route(
+  "GET",
+  "/api/digest/daily",
+  async (c) => {
+    if (!c.env.DIGEST_SECRET) throw new HttpError(503, "digest_disabled", "Chưa đặt DIGEST_SECRET trên Worker");
+    const m = /^Bearer (.+)$/.exec(c.req.headers.get("Authorization") ?? "");
+    // HMAC_secret("digest") verified against HMAC_token("digest"): equal only if token == secret;
+    // WebCrypto verify compares in constant time, so the secret can't be probed byte by byte.
+    const ok = !!m && (await hmacVerify(c.env.DIGEST_SECRET, "digest", await hmacSign(m[1]!, "digest")));
+    if (!ok) throw new HttpError(401, "bad_digest_token");
+    const d = await buildDigest(c.store, c.env, c.now, c.env.ALLOWED_ORIGIN);
+    await c.store.commit([audit("system", "digest_built", d.date, JSON.stringify(d.counts).slice(0, 400), c.now)]);
+    return json(d);
+  },
+  "none",
+);
 
 // ───────────────────────── Collector ingest (HMAC) ─────────────────────────
 

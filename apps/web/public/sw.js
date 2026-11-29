@@ -2,8 +2,10 @@
  * Caches ONLY the static app shell (same-origin GET of built assets). It never caches API
  * responses (other origin, and marked no-store) or private documents. On logout the page
  * posts {type:"clear"} and every cache is deleted. */
-const CACHE = "eduintel-shell-v1";
-const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icon.svg"];
+const CACHE = "eduintel-shell-v2";
+// Paths relative to the SW scope, so the app works at "/" (Cloudflare) or "/edu-intel/" (GitHub Pages).
+const BASE = new URL(self.registration.scope).pathname;
+const SHELL = ["", "index.html", "manifest.webmanifest", "icon.svg"].map((p) => BASE + p);
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -20,11 +22,11 @@ self.addEventListener("message", (e) => {
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== self.location.origin) return; // API & fonts: network only
-  if (url.pathname.startsWith("/api/")) return;
-  const isAsset = url.pathname.startsWith("/assets/") || SHELL.includes(url.pathname);
+  if (url.pathname.startsWith(BASE + "api/")) return;
+  const isAsset = url.pathname.startsWith(BASE + "assets/") || SHELL.includes(url.pathname);
   if (e.request.mode === "navigate") {
     // SPA navigation: network first, fall back to cached shell when offline.
-    e.respondWith(fetch(e.request).catch(() => caches.match("/index.html")));
+    e.respondWith(fetch(e.request).catch(() => caches.match(BASE + "index.html")));
     return;
   }
   if (!isAsset) return;

@@ -27,17 +27,18 @@ export function DashboardPage() {
     byDay.set(d, (byDay.get(d) ?? 0) + 1);
   }
   const verified = srcs.filter((s) => s.verification === "verified").length;
+  const runnable = srcs.filter((s) => s.enabled && s.adapterSupported).length;
   const failing = srcs.filter((s) => s.verification === "failing" || s.verification === "blocked" || (s.state?.consecutiveErrors ?? 0) > 0).length;
   const maxTopic = Math.max(1, ...byTopic.values());
   const days = [...byDay.entries()].sort().slice(-14);
   const maxDay = Math.max(1, ...days.map((d) => d[1]));
   return (
     <>
-      <PageHeader title="Dashboard" subtitle="Phân tích 100 mục gần nhất, độ phủ và sức khỏe nguồn." scope="glance" />
+      <PageHeader title="Dashboard" subtitle="Phân tích 100 mục gần nhất, độ phủ và sức khỏe nguồn. Nguồn “Chờ lượt chạy đầu” sẽ được kiểm tra ở lượt cron kế tiếp sau khi triển khai." scope="glance" />
       <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
         <StatTile label="Mục gần đây" value={list.length} />
         <StatTile label="Văn bản pháp lý" value={list.filter((i) => i.kind === "legal").length} />
-        <StatTile label="Nguồn đã xác minh" value={`${verified}/${srcs.length}`} tone={verified ? "ok" : "warn"} />
+        <StatTile label="Nguồn đã xác minh" value={`${verified}/${runnable}`} hint={`${srcs.length - runnable} nguồn tắt hoặc chưa có adapter`} tone={verified ? "ok" : "warn"} />
         <StatTile label="Nguồn đang lỗi" value={failing} tone={failing ? "bad" : "ok"} />
       </div>
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
@@ -74,7 +75,15 @@ export function DashboardPage() {
                 {srcs.filter((s) => s.enabled).map((s) => (
                   <tr key={s.id} className="border-t border-line">
                     <td className="py-1.5">{s.name}</td>
-                    <td><Badge tone={s.verification === "verified" ? "ok" : s.verification === "candidate" ? "neutral" : "bad"}>{s.verification}</Badge></td>
+                    <td>
+                      {!s.adapterSupported ? (
+                        <Badge title="Nguồn này chưa có bộ đọc tự động">Chưa có adapter</Badge>
+                      ) : (
+                        <Badge tone={s.verification === "verified" ? "ok" : s.verification === "candidate" ? "neutral" : "bad"}>
+                          {{ verified: "Đã xác minh", candidate: "Chờ lượt chạy đầu", failing: "Đang lỗi", blocked: "Bị chặn", disabled: "Tắt" }[s.verification]}
+                        </Badge>
+                      )}
+                    </td>
                     <td className="tabular">{bySource.get(s.id) ?? 0}</td>
                     <td className="tabular text-xs">{s.state?.lastSuccessAt ? relativeVi(s.state.lastSuccessAt, now) : "chưa có"}</td>
                   </tr>
@@ -251,7 +260,7 @@ export function AssistantPage() {
   const r = ask.data;
   return (
     <>
-      <PageHeader title="Trợ lý AI" subtitle="Trả lời chỉ dựa trên các văn bản/tin công khai đã thu thập (tìm theo từ khoá). Mỗi ý có trích dẫn; phần suy luận được tách riêng. Tài liệu DNU riêng tư không bao giờ được gửi tới AI ở đây." scope="ai" />
+      <PageHeader title="Trợ lý AI" subtitle="Trả lời chỉ dựa trên các văn bản/tin công khai đã thu thập (tìm theo từ khoá). Mỗi ý có trích dẫn; phần suy luận được tách riêng. Tài liệu DNU riêng tư không bao giờ được gửi tới AI ở đây." scope="glance" />
       <Card>
         <form className="grid gap-2" onSubmit={(e) => { e.preventDefault(); if (question.trim().length >= 3) ask.mutate(question.trim()); }}>
           <label htmlFor="ask" className="text-sm font-medium">Câu hỏi</label>

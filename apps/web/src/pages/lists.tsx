@@ -42,12 +42,15 @@ const FILTERS = [
   ["saved", "Đã lưu"],
 ] as const;
 
-export function ItemFeedPage({ title, subtitle, scope, params, emptyText }: { title: string; subtitle: string; scope: string; params: Record<string, string>; emptyText: React.ReactNode }) {
+export function ItemFeedPage({ title, subtitle, scope, params, emptyText, prioritize }: { title: string; subtitle: string; scope: string; params: Record<string, string>; emptyText: React.ReactNode; prioritize?: boolean }) {
   const [filter, setFilter] = useState<(typeof FILTERS)[number][0]>("all");
+  const [sort, setSort] = useState<"policy" | "new">(prioritize ? "policy" : "new");
   const p = { ...params, limit: "40", ...(filter === "unread" ? { unread: "1" } : filter === "saved" ? { saved: "1" } : {}) };
   const q = useItems(p);
   const qc = useQueryClient();
-  const items = q.data?.pages.flatMap((pg) => pg.items) ?? [];
+  const loaded = q.data?.pages.flatMap((pg) => pg.items) ?? [];
+  // "Ưu tiên chính sách": items citing legal instruments first (stable within the loaded pages).
+  const items = sort === "policy" ? [...loaded].sort((a, b) => (b.policy?.score ?? 0) - (a.policy?.score ?? 0) || (b.publishedAt ?? b.collectedAt).localeCompare(a.publishedAt ?? a.collectedAt)) : loaded;
   const markAll = useMutation({
     mutationFn: () => post("/api/items/mark-read", { ids: items.filter((i) => !i.read).map((i) => i.id).slice(0, 200) }),
     onSuccess: () => qc.invalidateQueries(),
@@ -68,6 +71,15 @@ export function ItemFeedPage({ title, subtitle, scope, params, emptyText }: { ti
                 </button>
               ))}
             </div>
+            {prioritize && (
+              <label className="flex items-center gap-1.5 text-sm">
+                <span className="sr-only">Sắp xếp</span>
+                <select value={sort} onChange={(e) => setSort(e.target.value as "policy" | "new")} className="h-11 rounded-lg border border-line bg-card px-2 md:h-9">
+                  <option value="policy">Ưu tiên văn bản & chính sách</option>
+                  <option value="new">Mới nhất</option>
+                </select>
+              </label>
+            )}
             <Button disabled={!unread || markAll.isPending} onClick={() => window.confirm(`Đánh dấu đã đọc ${unread} mục đang hiển thị?`) && markAll.mutate()}>
               <CheckCheck size={16} aria-hidden /> Đánh dấu đã đọc ({unread})
             </Button>
@@ -88,7 +100,7 @@ export function ItemFeedPage({ title, subtitle, scope, params, emptyText }: { ti
 }
 
 export const NewsPage = () => (
-  <ItemFeedPage title="Tin giáo dục" subtitle="Tin từ báo chí (RSS), đã lọc theo mức liên quan. Chỉ lưu tiêu đề, trích đoạn ngắn và liên kết gốc." scope="news" params={{ kind: "news" }} emptyText="Chưa thu thập được tin nào. Kiểm tra trang Sức khỏe nguồn." />
+  <ItemFeedPage prioritize title="Tin giáo dục" subtitle="Tin báo chí đã lọc theo mức liên quan. Tin nhắc đến công văn, nghị định, nghị quyết, thông tư, quyết sách được xếp lên trước." scope="news" params={{ kind: "news" }} emptyText="Chưa thu thập được tin nào. Kiểm tra trang Sức khỏe nguồn." />
 );
 
 export const PolicyPage = () => (
@@ -97,11 +109,12 @@ export const PolicyPage = () => (
 
 export const DongNaiPage = () => (
   <ItemFeedPage
+    prioritize
     title="Đồng Nai"
-    subtitle="Tin và văn bản của tỉnh Đồng Nai."
+    subtitle="Tin giáo dục trong tỉnh: Báo Đồng Nai, Sở GD&ĐT Đồng Nai (tin tức + văn bản), và tin báo quốc gia có nhắc đến Đồng Nai. Thông báo của các trường xem ở mục Đại học."
     scope="dong_nai"
-    params={{ region: "dong_nai" }}
-    emptyText={<>Các nguồn Đồng Nai (Cổng TTĐT tỉnh, Báo Đồng Nai) mới ở dạng <b>ứng viên</b>: chưa có adapter đã xác minh. Xem trang Quản lý nguồn.</>}
+    params={{ scope: "dong_nai" }}
+    emptyText="Chưa có tin Đồng Nai. Kiểm tra nguồn Báo Đồng Nai và Sở GD&ĐT ở trang Sức khỏe nguồn."
   />
 );
 
@@ -143,5 +156,26 @@ export function SavedPage() {
       <PageHeader title="Đã lưu" subtitle="Các mục bạn đã đánh dấu lưu." loadedAt={q.data?.asOf ?? null} />
       {q.isLoading ? <Skeleton /> : q.isError ? <ErrorState error={q.error} /> : <ListWithDetail items={q.data!.items} empty={<EmptyState title="Chưa lưu mục nào">Mở một mục và bấm biểu tượng ngôi sao để lưu.</EmptyState>} />}
     </>
+  );
+}
+
+const ADM: Record<string, { title: string; topic: string; sub: string }> = {
+  anh: { title: "Tuyển sinh Sư phạm tiếng Anh & Ngôn ngữ Anh", topic: "adm_english", sub: "Tin tuyển sinh có nhắc ngành Sư phạm tiếng Anh, Ngôn ngữ Anh hoặc tiếng Anh — từ các trường miền Nam, Tây Nam Bộ và báo chí." },
+  "cu-nhan": { title: "Tuyển sinh cử nhân", topic: "adm_bachelor", sub: "Tuyển sinh đại học (chính quy, liên thông, văn bằng 2), điểm chuẩn, xét tuyển." },
+  "thac-si": { title: "Tuyển sinh thạc sĩ", topic: "adm_master", sub: "Tuyển sinh cao học / thạc sĩ." },
+  "tien-si": { title: "Tuyển sinh tiến sĩ", topic: "adm_doctor", sub: "Tuyển sinh nghiên cứu sinh / tiến sĩ." },
+};
+
+export function AdmissionsPage({ level }: { level: keyof typeof ADM }) {
+  const a = ADM[level]!;
+  return (
+    <ItemFeedPage
+      key={level}
+      title={a.title}
+      subtitle={`${a.sub} Phân loại tự động theo từ khoá trong tiêu đề/trích đoạn; tin quá 1 năm không hiển thị.`}
+      scope="universities"
+      params={{ topic: a.topic }}
+      emptyText="Chưa có tin tuyển sinh phù hợp. Các trường và báo được kiểm tra định kỳ."
+    />
   );
 }
