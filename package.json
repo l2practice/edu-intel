@@ -1,0 +1,33 @@
+{
+  "name": "eduintel",
+  "private": true,
+  "version": "0.1.0",
+  "description": "EduIntel — private single-owner Vietnamese education intelligence PWA",
+  "type": "module",
+  "workspaces": [
+    "packages/shared",
+    "apps/worker",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev:web": "npm run dev -w @eduintel/web",
+    "dev:worker": "npm run dev -w @eduintel/worker",
+    "build": "npm run build -w @eduintel/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "test": "vitest run",
+    "test:e2e": "playwright test --trace off",
+    "ingest:live": "tsx apps/worker/scripts/ingest-live.ts",
+    "check": "npm run typecheck && npm run lint && npm run test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "^22.10.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.2.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
