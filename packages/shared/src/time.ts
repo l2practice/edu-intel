@@ -143,6 +143,10 @@ export function parseFeedDate(raw: string | null | undefined): IsoInstant | null
     return Number.isNaN(ms) ? null : new Date(ms).toISOString();
   }
 
+  // "YYYY-MM-DD HH:mm[:ss]" without zone (Báo Đồng Nai) → Vietnam local
+  let n = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s);
+  if (n) return vnWallToUtc(Number(n[1]), Number(n[2]), Number(n[3]), Number(n[4]), Number(n[5]), Number(n[6] ?? 0));
+
   // US-style M/D/YYYY h:mm[:ss] AM|PM, no zone → Vietnam local
   let m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?$/i.exec(s);
   if (m) {

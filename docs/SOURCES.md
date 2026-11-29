@@ -39,6 +39,24 @@ Live probes from the build environment on **29/11/2026** with User-Agent `EduInt
 | ĐH Kiên Giang | vnkgu.edu.vn/trang-chu.html | `html_list` | OK, 30 |
 | ĐH Bạc Liêu | blu.edu.vn | `html_list` | OK, 30 (slow: ~10 s) |
 | ĐH KHXH&NV | hcmussh.edu.vn | — | Disabled: JavaScript-rendered, no items in HTML |
+| HUTECH | www.hutech.edu.vn | `html_list` | OK, 28 |
+| ĐH Công nghệ Đồng Nai (DNTU) | dntu.edu.vn | `html_list` | OK, 7 |
+| ĐH Tôn Đức Thắng | tdtu.edu.vn | `html_list` | OK, 11 |
+| UEF | www.uef.edu.vn | `html_list` | OK, 18 |
+| HUFLIT | huflit.edu.vn/vi/feed/ | `rss` | OK, 3 |
+| ĐH Hoa Sen | www.hoasen.edu.vn/feed/ | `rss` | OK, 10 |
+| ĐH Nguyễn Tất Thành | ntt.edu.vn/feed/ | `rss` | OK, 10 |
+| ĐH Quốc tế Miền Đông | eiu.edu.vn/feed/ | `rss` | OK, 10 |
+| ĐH Bà Rịa – Vũng Tàu | bvu.edu.vn/feed/ | `rss` | OK, 10 |
+| ĐH Tiền Giang | tgu.edu.vn | `html_list` | OK, 30 (includes some static pages) |
+| HCMUTE, Văn Lang, Tây Đô, Cửu Long, Nam Cần Thơ, IU | — | — | Disabled: no list in HTML / timeout / HTTP 403 (not bypassed) / JS redirect |
+
+### Đồng Nai (29/11/2026)
+| Source | URL | Adapter | Result |
+|---|---|---|---|
+| Báo Đồng Nai — Giáo dục | baodongnai.com.vn/rss/news/giao-duc.rss | `rss` | OK, 15 (pubDate "YYYY-MM-DD HH:mm:ss", VN time) |
+| Sở GD&ĐT — Tin tức sự kiện | sgddt.dongnai.gov.vn (homepage links) | `html_list` | OK, 20 — list pages are JS-rendered; Sở RSS only aggregates school units |
+| Sở GD&ĐT — Hệ thống văn bản | sgddt.dongnai.gov.vn (homepage links) | `html_list` | OK, 9 công văn/dự thảo |
 
 Items without a date on the list page keep `publishedAt = null` (shown as "Thu thập …"), never guessed.
 Program-level tracking (CTĐT, CLO/PLO) is still not built.

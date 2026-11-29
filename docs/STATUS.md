@@ -18,6 +18,14 @@
 - Daily email digest: `/api/digest/daily` + Google Apps Script sender; preview in Settings.
 - Tests: 96 Vitest, 28 Playwright (3 viewports).
 
+## Added 29/11/2026 (round 3)
+- Navigation grouped into 9 sections; sub-pages are tabs (Tin & chính sách, Đại học, Công việc, Hệ thống).
+- Đồng Nai tab: Báo Đồng Nai RSS + Sở GD&ĐT (news + văn bản) + national stories mentioning Đồng Nai.
+- News ranking "Ưu tiên văn bản & chính sách" (policy signal: document numbers, nghị định/thông tư/công văn…).
+- 10 more universities live (HUTECH, DNTU, TDTU, UEF, HUFLIT, Hoa Sen, NTT, EIU, BVU, Tiền Giang).
+- Gemini: default model alias `gemini-flash-lite-latest` (2.5 Flash-Lite retired); model picker from the key's models.list; key format no longer restricted to "AIza…".
+- Tests: 100 Vitest, 31 Playwright.
+
 ## Implemented but NOT verified live (needs owner credentials)
 - Firestore persistence (REST client written; tests use the in-memory store with identical semantics).
 - Firebase Auth sign-in in the browser; ID-token verification is tested with locally signed tokens.

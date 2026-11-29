@@ -246,6 +246,19 @@ const SOURCE_LABEL: Record<string, string> = {
   thanhnien_giaoduc: "Thanh Niên",
   gdtd_home: "GD&TĐ",
   vnexpress_giaoduc: "VnExpress",
+  baodongnai_giaoduc: "Báo Đồng Nai",
+  dongnai_sgddt_tin: "Sở GD&ĐT Đồng Nai",
+  dongnai_sgddt_vb: "Sở GD&ĐT Đồng Nai · Văn bản",
+  uni_hutech: "HUTECH",
+  uni_dntu: "ĐH Công nghệ Đồng Nai",
+  uni_tdtu: "ĐH Tôn Đức Thắng",
+  uni_uef: "UEF",
+  uni_huflit: "HUFLIT",
+  uni_hoasen: "ĐH Hoa Sen",
+  uni_ntt: "ĐH Nguyễn Tất Thành",
+  uni_eiu: "ĐH Quốc tế Miền Đông",
+  uni_bvu: "ĐH Bà Rịa – Vũng Tàu",
+  uni_tgu: "ĐH Tiền Giang",
   uni_dnu: "ĐH Đồng Nai",
   uni_dnu_nn: "ĐH Đồng Nai · Ngoại ngữ",
   uni_hcmue: "ĐHSP TP.HCM",
@@ -283,7 +296,7 @@ export function EvidenceLink({ url, quote, locator }: { url: string; quote?: str
   );
 }
 
-export type ItemView = Item & { read?: boolean; saved?: boolean; pinned?: boolean };
+export type ItemView = Item & { read?: boolean; saved?: boolean; pinned?: boolean; policy?: { score: number; refs: string[]; terms: string[] } };
 
 const LEGAL_STATUS: Record<string, { label: string; tone: Tone }> = {
   future_effective: { label: "Sắp có hiệu lực", tone: "warn" },
@@ -315,6 +328,9 @@ export function DocumentCard({ item, onOpen, selected }: { item: ItemView; onOpe
         <SourceBadge sourceId={item.sourceId} official={item.kind === "legal"} />
         {item.legal && <LegalStatusBadge status={item.legal.status} verification={item.legal.statusVerification} />}
         {item.alsoSeenIn.length > 0 && <Badge>+{item.alsoSeenIn.length} nguồn</Badge>}
+        {item.kind !== "legal" && item.policy && item.policy.score >= 3 && (
+          <Badge tone="warn" title="Tin có nhắc đến văn bản / quyết sách">📄 {item.policy.refs[0] ?? "Văn bản/chính sách"}</Badge>
+        )}
         {item.pinned && <Pin size={13} className="text-brand" aria-label="Đã ghim" />}
         {item.saved && <Star size={13} className="text-warn" aria-label="Đã lưu" />}
       </div>

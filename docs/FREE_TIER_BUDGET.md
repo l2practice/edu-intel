@@ -33,7 +33,7 @@
 
 ## Gemini Developer API (free tier) — *unverified*
 
-* Model IDs are configuration (`GEMINI_MODEL`), validated at runtime via `models.list` (`/api/ai/models`). Default `gemini-2.5-flash-lite` must be checked against the current list.
+* Model IDs are configuration (`GEMINI_MODEL`), validated at runtime via `models.list` (`/api/ai/models`). Default is the alias `gemini-flash-lite-latest` (`gemini-2.5-flash-lite` was retired in 10/2026); the AI page lists the models the key can actually use.
 * Free-tier limits (RPM/RPD/TPM) change often. Defaults are deliberately conservative: `QUOTA_MAX_CALLS_PER_DAY=200`, `QUOTA_MAX_INPUT_TOKENS_PER_DAY=400000`, stop at 80 %, ≤ 1 call per cron tick, ≤ 2 per manual action.
 * A Google AI Pro subscription does **not** imply API credits. Use a separate Google Cloud project **without billing** for the API key so nothing can be charged.
 * Free-tier prompts may be used by Google to improve products → never send internal/confidential documents (enforced).

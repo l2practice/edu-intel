@@ -72,7 +72,9 @@ export const SEED_SOURCES: Source[] = [
   seed({ id: "quochoi", name: "Quốc hội (quochoi.vn)", url: "https://quochoi.vn/", homepage: "https://quochoi.vn/", trustTier: "official_gov", type: "legal_gazette", region: "national", adapter: "html_list", cadenceMinutes: 360, allowedHosts: ["quochoi.vn"], notes: "Trang chủ trả 177 byte (có thể chuyển hướng bằng JS); cần kiểm tra." }),
   // ── Đồng Nai ──
   seed({ id: "dongnai_gov", name: "Cổng TTĐT tỉnh Đồng Nai", url: "https://dongnai.gov.vn/", homepage: "https://dongnai.gov.vn/", trustTier: "official_gov", type: "province", region: "dong_nai", adapter: "html_list", cadenceMinutes: 240, allowedHosts: ["dongnai.gov.vn"], notes: "Hết thời gian kết nối (29/11/2026). Sở GDĐT/Sở Nội vụ/HĐND: cần xác minh URL." }),
-  seed({ id: "baodongnai", name: "Báo Đồng Nai", url: "https://baodongnai.com.vn/", homepage: "https://baodongnai.com.vn/", trustTier: "press", type: "news", region: "dong_nai", adapter: "html_list", cadenceMinutes: 120, allowedHosts: ["baodongnai.com.vn"], notes: "HTTP 200; cần tìm RSS chuyên mục giáo dục." }),
+  seed({ id: "baodongnai_giaoduc", name: "Báo Đồng Nai — Giáo dục (RSS)", url: "https://baodongnai.com.vn/rss/news/giao-duc.rss", homepage: "https://baodongnai.com.vn/", trustTier: "press", type: "news", region: "dong_nai", adapter: "rss", cadenceMinutes: 120, allowedHosts: ["baodongnai.com.vn"], relevanceFilter: false, notes: "Chuyên mục Giáo dục, 15 mục (29/11/2026)." }),
+  seed({ id: "dongnai_sgddt_tin", name: "Sở GD&ĐT Đồng Nai — Tin tức sự kiện", url: "https://sgddt.dongnai.gov.vn/", homepage: "https://sgddt.dongnai.gov.vn/", trustTier: "official_gov", type: "province", region: "dong_nai", adapter: "html_list", listConfig: { linkPattern: "^/tin-tuc-su-kien/[a-z0-9-]+", itemMarker: null }, cadenceMinutes: 180, allowedHosts: ["sgddt.dongnai.gov.vn"], relevanceFilter: false, notes: "Trang danh sách dùng JavaScript → đọc liên kết trên trang chủ. RSS của Sở chỉ gộp tin các khối trường." }),
+  seed({ id: "dongnai_sgddt_vb", name: "Sở GD&ĐT Đồng Nai — Hệ thống văn bản", url: "https://sgddt.dongnai.gov.vn/", homepage: "https://sgddt.dongnai.gov.vn/", trustTier: "official_gov", type: "province", region: "dong_nai", adapter: "html_list", listConfig: { linkPattern: "^/he-thong-van-ban/[a-z0-9-]+", itemMarker: null }, cadenceMinutes: 180, allowedHosts: ["sgddt.dongnai.gov.vn"], relevanceFilter: false, notes: "Công văn/văn bản của Sở trên trang chủ." }),
   // ── Press RSS ──
   seed({ id: "tuoitre_giaoduc", name: "Tuổi Trẻ — Giáo dục (RSS)", url: "https://tuoitre.vn/rss/giao-duc.rss", homepage: "https://tuoitre.vn/", trustTier: "press", type: "news", region: "national", adapter: "rss", cadenceMinutes: 60, allowedHosts: ["tuoitre.vn"], notes: "pubDate dạng 11/29/2026 8:30:00 AM, giờ VN không kèm múi giờ." }),
   seed({ id: "thanhnien_giaoduc", name: "Thanh Niên — Giáo dục (RSS)", url: "https://thanhnien.vn/rss/giao-duc.rss", homepage: "https://thanhnien.vn/", trustTier: "press", type: "news", region: "national", adapter: "rss", cadenceMinutes: 60, allowedHosts: ["thanhnien.vn"], notes: "Tiêu đề mã hoá entity hai lần; năm 2 chữ số." }),
@@ -97,6 +99,22 @@ export const SEED_SOURCES: Source[] = [
       ["tvu", "Trường Đại học Trà Vinh", "https://www.tvu.edu.vn/", "mekong", "html_list", { linkPattern: "^/tin/[a-z0-9-]+" }, true, null],
       ["kgu", "Trường Đại học Kiên Giang", "https://vnkgu.edu.vn/trang-chu.html", "mekong", "html_list", { linkPattern: "-\\d{6,}\\.html$" }, true, null],
       ["blu", "Trường Đại học Bạc Liêu", "https://blu.edu.vn/", "mekong", "html_list", { linkPattern: "^https://blu\\.edu\\.vn/[a-z0-9-]+-\\d{3,}$" }, true, null],
+      ["hutech", "Trường ĐH Công nghệ TP.HCM (HUTECH)", "https://www.hutech.edu.vn/", "south", "html_list", { linkPattern: "^https://www\\.hutech\\.edu\\.vn/(homepage|tuyensinh)/[a-z0-9-]+/\\d+-" }, true, null],
+      ["dntu", "Trường ĐH Công nghệ Đồng Nai (DNTU)", "https://dntu.edu.vn/", "dong_nai", "html_list", { linkPattern: "^https://dntu\\.edu\\.vn/(tin-tuc|thong-bao|su-kien|thong-tin-tuyen-sinh-dai-hoc)/[a-z0-9-]+" }, true, null],
+      ["tdtu", "Trường ĐH Tôn Đức Thắng", "https://tdtu.edu.vn/", "south", "html_list", { linkPattern: "^/(tin-tuc|su-kien)/\\d{4}-\\d{2}/[a-z0-9-]+" }, true, null],
+      ["uef", "Trường ĐH Kinh tế – Tài chính TP.HCM (UEF)", "https://www.uef.edu.vn/", "south", "html_list", { linkPattern: "^https://www\\.uef\\.edu\\.vn/(tin-tuc-su-kien|tin-tuyen-sinh|hoat-dong-quoc-te)/[a-z0-9-]+" }, true, null],
+      ["huflit", "Trường ĐH Ngoại ngữ – Tin học TP.HCM (HUFLIT) (RSS)", "https://huflit.edu.vn/vi/feed/", "south", "rss", null, true, "RSS ít mục."],
+      ["hoasen", "Trường Đại học Hoa Sen (RSS)", "https://www.hoasen.edu.vn/feed/", "south", "rss", null, true, null],
+      ["ntt", "Trường ĐH Nguyễn Tất Thành (RSS)", "https://ntt.edu.vn/feed/", "south", "rss", null, true, null],
+      ["eiu", "Trường ĐH Quốc tế Miền Đông (EIU) (RSS)", "https://eiu.edu.vn/feed/", "south", "rss", null, true, null],
+      ["bvu", "Trường ĐH Bà Rịa – Vũng Tàu (RSS)", "https://bvu.edu.vn/feed/", "south", "rss", null, true, null],
+      ["tgu", "Trường Đại học Tiền Giang", "https://tgu.edu.vn/", "mekong", "html_list", { linkPattern: "^/topic/\\?\\d+" }, true, null],
+      ["hcmute", "Trường ĐH Công nghệ Kỹ thuật TP.HCM", "https://hcmute.edu.vn/", "south", "html_list", null, false, "Trang chủ không có danh sách tin trong HTML — cần tìm trang tin/RSS."],
+      ["vlu", "Trường Đại học Văn Lang", "https://www.vanlanguni.edu.vn/", "south", "html_list", null, false, "Hết thời gian kết nối (29/11/2026)."],
+      ["tdu", "Trường Đại học Tây Đô", "https://www.tdu.edu.vn/", "mekong", "html_list", null, false, "Hết thời gian kết nối (29/11/2026)."],
+      ["mku", "Trường Đại học Cửu Long", "https://www.mku.edu.vn/", "mekong", "html_list", null, false, "HTTP 403 với bot — không vượt chặn."],
+      ["nctu", "Trường Đại học Nam Cần Thơ", "https://nctu.edu.vn/", "mekong", "html_list", null, false, "Trang chủ không có danh sách tin trong HTML."],
+      ["iu", "Trường ĐH Quốc tế, ĐHQG-HCM", "https://hcmiu.edu.vn/", "south", "html_list", null, false, "Trang chuyển hướng bằng JavaScript."],
       ["ussh", "Trường ĐH KHXH&NV, ĐHQG-HCM", "https://hcmussh.edu.vn/", "south", "html_list", null, false, "Trang dựng bằng JavaScript (không có tin trong HTML) — cần bộ thu thập có trình duyệt hoặc API riêng."],
     ] as const
   ).map(([id, name, url, region, adapter, listConfig, enabled, note]) =>

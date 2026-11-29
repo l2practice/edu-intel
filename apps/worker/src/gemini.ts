@@ -37,6 +37,8 @@ import { COL, type DocStore, PreconditionFailed, type WriteOp } from "./store/ty
  */
 const API = "https://generativelanguage.googleapis.com/v1beta";
 const MODEL_RE = /^[a-z0-9][a-z0-9.\-]{2,60}$/;
+/** Default when nothing is configured: Google's alias that always points at the current Flash-Lite. */
+export const DEFAULT_MODEL = "gemini-flash-lite-latest";
 
 export function quotaPolicy(env: Env): QuotaPolicy {
   return {
@@ -67,7 +69,7 @@ const KEY_AAD = "gemini-api-key";
  */
 export async function resolveAi(store: DocStore, env: Env): Promise<AiConfig> {
   const doc = (await store.get<AiSettingsDoc>(COL.secrets(env.OWNER_UID), "gemini"))?.data ?? null;
-  const model = doc?.model || env.GEMINI_MODEL;
+  const model = doc?.model || env.GEMINI_MODEL || DEFAULT_MODEL;
   const enabled = doc ? doc.enabled : env.GEMINI_ENABLED === "true";
   let key: string | null = null;
   let keySource: "worker_secret" | "stored" | null = null;
@@ -102,8 +104,10 @@ export async function saveAiSettings(store: DocStore, env: Env, patch: { apiKey?
     next.encKey = null;
     next.keyLast4 = null;
   } else if (patch.apiKey !== undefined) {
-    const k = patch.apiKey.trim();
-    if (!/^[A-Za-z0-9_-]{20,200}$/.test(k)) throw new HttpError(400, "bad_key", "API key không đúng định dạng");
+    // Accept any printable key format (Google has used "AIza…" and newer formats); strip
+    // whitespace and quotes that often come along when pasting.
+    const k = patch.apiKey.trim().replace(/^["'`]+|["'`]+$/g, "").trim();
+    if (!/^[\x21-\x7e]{20,300}$/.test(k)) throw new HttpError(400, "bad_key", "API key phải là một chuỗi liền, không dấu cách (20–300 ký tự)");
     if (env.TOKEN_ENC_KEY) next.encKey = await encryptSecret(k, env.TOKEN_ENC_KEY, KEY_AAD);
     else if (env.ENVIRONMENT === "local") next.encKey = `plain:${k}`;
     else throw new HttpError(503, "no_enc_key", "Worker chưa có TOKEN_ENC_KEY để mã hoá khoá — đặt secret này trước");
@@ -114,7 +118,9 @@ export async function saveAiSettings(store: DocStore, env: Env, patch: { apiKey?
 
 /** Validate that the configured model exists and supports generateContent for this key. */
 export async function validateModel(store: DocStore, env: Env, fetchImpl: typeof fetch = fetch): Promise<{ ok: boolean; message: string; available?: string[] }> {
-  const c = await resolveAi(store, env);
+  const c0 = await resolveAi(store, env);
+  // Listing models only needs a key; it works even before AI is switched on.
+  const c = c0.ok ? c0 : c0.reason === "AI đang tắt" ? await resolveAi(store, { ...env, GEMINI_ENABLED: "true" }).then((x) => (x.ok ? x : c0)) : c0;
   if (!c.ok) return { ok: false, message: c.reason };
   let r: Response;
   try {
@@ -127,7 +133,9 @@ export async function validateModel(store: DocStore, env: Env, fetchImpl: typeof
   const j = (await r.json()) as { models?: { name: string; supportedGenerationMethods?: string[] }[] };
   const available = (j.models ?? []).filter((m) => m.supportedGenerationMethods?.includes("generateContent")).map((m) => m.name.replace(/^models\//, ""));
   const ok = available.includes(c.model);
-  return { ok, message: ok ? `Model ${c.model} khả dụng` : `Model ${c.model} không có trong danh sách khả dụng của khoá này`, available: available.filter((n) => /flash/.test(n)).slice(0, 20) };
+  // Offer the Flash / Flash-Lite family (newest first) so the owner can pick a supported model.
+  const flash = available.filter((n) => /flash/.test(n) && !/(image|tts|audio|live|embedding|preview-tts)/.test(n)).sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
+  return { ok, message: ok ? `Khoá hợp lệ · model ${c.model} khả dụng` : `Khoá hợp lệ nhưng model ${c.model} không còn khả dụng — hãy chọn model trong danh sách`, available: flash.slice(0, 30) };
 }
 
 async function loadCounter(store: DocStore, policy: QuotaPolicy, now: Date) {

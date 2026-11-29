@@ -21,7 +21,7 @@ const ENC_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 
 const env = (over: Partial<Env> = {}): Env => ({
   ENVIRONMENT: "local", FIREBASE_PROJECT_ID: "demo-eduintel", OWNER_UID: "owner-1", ALLOWED_ORIGIN: "http://localhost:5173",
-  GEMINI_MODEL: "gemini-2.5-flash-lite", GEMINI_ENABLED: "false", DEV_AUTH_BYPASS: "true", ...over,
+  GEMINI_MODEL: "gemini-flash-lite-latest", GEMINI_ENABLED: "false", DEV_AUTH_BYPASS: "true", ...over,
 });
 
 const src = (id: string): Source => ({ ...SEED_SOURCES.find((s) => s.id === id)!, enabled: true });
@@ -359,6 +359,14 @@ describe("AI settings from the UI", () => {
     await saveAiSettings(store, e, { apiKey: null }, NOW);
     expect((await resolveAi(store, e)).ok).toBe(false);
   });
+  it("accepts newer key formats and pasted quotes/whitespace; rejects keys with spaces", async () => {
+    const { saveAiSettings, resolveAi } = await import("./gemini");
+    const store = new MemoryStore();
+    const e = env({ TOKEN_ENC_KEY: ENC_KEY });
+    await saveAiSettings(store, e, { apiKey: '  "AQ.Ab8RN6Lk-newFormat.key_0123456789"\n', enabled: true }, NOW);
+    expect(await resolveAi(store, e)).toMatchObject({ ok: true, keyLast4: "6789", model: "gemini-flash-lite-latest" });
+    await expect(saveAiSettings(store, e, { apiKey: "AIza has spaces in the middle of it 123" }, NOW)).rejects.toMatchObject({ code: "bad_key" });
+  });
   it("refuses to store a key without TOKEN_ENC_KEY outside local mode", async () => {
     const { saveAiSettings } = await import("./gemini");
     await expect(saveAiSettings(new MemoryStore(), env({ ENVIRONMENT: "production" }), { apiKey: KEY }, NOW)).rejects.toMatchObject({ code: "no_enc_key" });
@@ -460,5 +468,21 @@ describe("university sources", () => {
     expect(r.check.outcome).toBe("ok");
     const items = Object.values(store.dump()[COL.items]!) as Item[];
     expect(items.every((i) => i.kind === "university_notice" && i.region === "mekong")).toBe(true);
+  });
+});
+
+describe("Đồng Nai sources", () => {
+  it("Báo Đồng Nai RSS + Sở GD&ĐT văn bản feed the Đồng Nai tab, with policy signal", async () => {
+    const store = new MemoryStore();
+    for (const [id, f] of [["baodongnai_giaoduc", "baodongnai-giaoduc.xml"], ["dongnai_sgddt_vb", "sgddt-dongnai-home.html"]] as const) {
+      const s = src(id);
+      const r = await runSource(store, s, emptyState(s.id), { now: NOW, runner: "local_cli", rule: null, body: fx(f) });
+      expect(r.check.outcome, id).toBe("ok");
+    }
+    const res = (await (await call(store, env(), "GET", "/api/items?scope=dong_nai&limit=100")).json()) as { items: (Item & { policy: { score: number; refs: string[] } })[] };
+    expect(res.items.length).toBeGreaterThan(10);
+    expect(res.items.every((i) => i.region === "dong_nai" || i.topics.includes("dong_nai"))).toBe(true);
+    expect(res.items.some((i) => i.sourceId === "dongnai_sgddt_vb" && i.policy.score > 0)).toBe(true);
+    expect(res.items.find((i) => i.sourceId === "baodongnai_giaoduc")?.publishedAt).toMatch(/^2026-11-/);
   });
 });

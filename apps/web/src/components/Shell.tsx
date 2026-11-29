@@ -11,58 +11,97 @@ export interface NavItem {
   to: string;
   label: string;
   icon: ReactNode;
+  match?: string[];
 }
 
 const I = (C: typeof Sun) => <C size={18} aria-hidden />;
 
-export const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
-  { title: "Tổng quan", items: [
-    { to: "/", label: "Glance", icon: I(Sparkles) },
-    { to: "/dashboard", label: "Dashboard", icon: I(LayoutDashboard) },
-  ] },
-  { title: "Theo dõi", items: [
-    { to: "/tin-giao-duc", label: "Tin giáo dục", icon: I(Newspaper) },
-    { to: "/chinh-sach", label: "Chính sách quốc gia", icon: I(Landmark) },
-    { to: "/dong-nai", label: "Đồng Nai", icon: I(MapPin) },
-    { to: "/ma-tran", label: "Ma trận hiệu lực", icon: I(CalendarRange) },
-    { to: "/thay-doi", label: "Thay đổi văn bản", icon: I(FileDiff) },
-  ] },
-  { title: "Đại học & DNU", items: [
-    { to: "/cong-van-dnu", label: "Công văn DNU", icon: I(FileText) },
-    { to: "/dai-hoc", label: "Theo dõi đại học", icon: I(Building2) },
-    { to: "/doi-sanh", label: "Đối sánh CTĐT", icon: I(GitCompare) },
-  ] },
-  { title: "Làm việc", items: [
-    { to: "/tro-ly", label: "Trợ lý AI", icon: I(Bot) },
-    { to: "/viec-can-lam", label: "Việc cần làm", icon: I(CheckSquare) },
-    { to: "/da-luu", label: "Đã lưu", icon: I(Bookmark) },
-    { to: "/thong-bao", label: "Thông báo", icon: I(Bell) },
-    { to: "/kho-luu-tru", label: "Kho lưu trữ", icon: I(Archive) },
-  ] },
-  { title: "Hệ thống", items: [
-    { to: "/nguon", label: "Quản lý nguồn", icon: I(ScrollText) },
-    { to: "/suc-khoe-nguon", label: "Sức khỏe nguồn", icon: I(Activity) },
-    { to: "/nhat-ky", label: "Nhật ký", icon: I(BarChart3) },
-    { to: "/ai-han-muc", label: "AI & hạn mức", icon: I(Gauge) },
-    { to: "/cai-dat", label: "Cài đặt", icon: I(Settings) },
-  ] },
+export interface NavSection {
+  label: string;
+  icon: ReactNode;
+  to: string;
+  /** Sub-pages shown as tabs at the top of the page instead of in the sidebar. */
+  children?: { to: string; label: string }[];
+}
+
+export const NAV: NavSection[] = [
+  { label: "Glance", icon: I(Sparkles), to: "/" },
+  { label: "Dashboard", icon: I(LayoutDashboard), to: "/dashboard" },
+  {
+    label: "Tin & chính sách", icon: I(Newspaper), to: "/tin-giao-duc",
+    children: [
+      { to: "/tin-giao-duc", label: "Tin giáo dục" },
+      { to: "/chinh-sach", label: "Chính sách quốc gia" },
+      { to: "/dong-nai", label: "Đồng Nai" },
+      { to: "/thay-doi", label: "Thay đổi văn bản" },
+    ],
+  },
+  { label: "Ma trận hiệu lực", icon: I(CalendarRange), to: "/ma-tran" },
+  { label: "Công văn DNU", icon: I(FileText), to: "/cong-van-dnu" },
+  {
+    label: "Đại học", icon: I(Building2), to: "/dai-hoc",
+    children: [
+      { to: "/dai-hoc", label: "Theo dõi đại học" },
+      { to: "/doi-sanh", label: "Đối sánh CTĐT" },
+    ],
+  },
+  { label: "Trợ lý AI", icon: I(Bot), to: "/tro-ly" },
+  {
+    label: "Công việc", icon: I(CheckSquare), to: "/viec-can-lam",
+    children: [
+      { to: "/viec-can-lam", label: "Việc cần làm" },
+      { to: "/thong-bao", label: "Thông báo" },
+      { to: "/da-luu", label: "Đã lưu" },
+      { to: "/kho-luu-tru", label: "Kho lưu trữ" },
+    ],
+  },
+  {
+    label: "Hệ thống", icon: I(Settings), to: "/nguon",
+    children: [
+      { to: "/nguon", label: "Nguồn" },
+      { to: "/suc-khoe-nguon", label: "Sức khỏe nguồn" },
+      { to: "/ai-han-muc", label: "AI & hạn mức" },
+      { to: "/nhat-ky", label: "Nhật ký" },
+      { to: "/cai-dat", label: "Cài đặt" },
+    ],
+  },
 ];
+
+export const sectionOf = (path: string) => NAV.find((n) => (n.children ? n.children.some((c) => c.to === path) : n.to === path));
+
+/** Horizontal sub-tabs for the current section (scrolls inside itself on small screens). */
+function SubTabs({ path }: { path: string }) {
+  const sec = sectionOf(path);
+  if (!sec?.children) return null;
+  return (
+    <nav aria-label={sec.label} className="mb-4 overflow-x-auto border-b border-line">
+      <div className="flex min-w-max gap-1">
+        {sec.children.map((c) => (
+          <NavLink key={c.to} to={c.to} end className={({ isActive }) => cx("min-h-11 whitespace-nowrap border-b-2 px-3 pt-2.5 text-sm md:min-h-10", isActive ? "border-brand font-semibold text-brand" : "border-transparent text-muted hover:text-ink")}>
+            {c.label}
+          </NavLink>
+        ))}
+      </div>
+    </nav>
+  );
+}
 
 const BOTTOM: NavItem[] = [
   { to: "/", label: "Glance", icon: I(Sparkles) },
-  { to: "/tin-giao-duc", label: "Tin", icon: I(Newspaper) },
+  { to: "/tin-giao-duc", label: "Tin", icon: I(Newspaper), match: ["/tin-giao-duc", "/chinh-sach", "/dong-nai", "/thay-doi"] },
   { to: "/ma-tran", label: "Ma trận", icon: I(CalendarRange) },
   { to: "/cong-van-dnu", label: "DNU", icon: I(FileText) },
 ];
 
-function SideLink({ item, collapsed, onClick }: { item: NavItem; collapsed: boolean; onClick?: () => void }) {
+function SideLink({ item, collapsed, onClick, active }: { item: NavSection; collapsed: boolean; onClick?: () => void; active: boolean }) {
   return (
     <NavLink
       to={item.to}
       end={item.to === "/"}
       onClick={onClick}
       title={collapsed ? item.label : undefined}
-      className={({ isActive }) => cx("flex min-h-10 items-center gap-2.5 rounded-lg px-2.5 text-sm text-sidebar-ink/90 hover:bg-white/10", isActive && "bg-white/15 font-semibold text-white", collapsed && "justify-center")}
+      aria-current={active ? "page" : undefined}
+      className={cx("flex min-h-10 items-center gap-2.5 rounded-lg px-2.5 text-sm text-sidebar-ink/90 hover:bg-white/10", active && "bg-white/15 font-semibold text-white", collapsed && "justify-center")}
     >
       {item.icon}
       {!collapsed && <span className="truncate">{item.label}</span>}
@@ -103,13 +142,8 @@ export function Shell({ children, user, onSignOut }: { children: ReactNode; user
             <ChevronsLeft size={18} className={cx("transition", collapsed && "rotate-180")} aria-hidden />
           </button>
         </div>
-        <nav className="flex-1 overflow-y-auto px-2 pb-4">
-          {NAV_GROUPS.map((g) => (
-            <div key={g.title} className="mt-3">
-              {!collapsed && <div className="px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wide text-sidebar-ink/60">{g.title}</div>}
-              <div className="grid gap-0.5">{g.items.map((i) => <SideLink key={i.to} item={i} collapsed={collapsed} />)}</div>
-            </div>
-          ))}
+        <nav className="flex-1 overflow-y-auto px-2 pb-4 pt-2">
+          <div className="grid gap-0.5">{NAV.map((i) => <SideLink key={i.label} item={i} collapsed={collapsed} active={sectionOf(loc.pathname) === i} />)}</div>
         </nav>
       </aside>
 
@@ -140,6 +174,7 @@ export function Shell({ children, user, onSignOut }: { children: ReactNode; user
         </header>
 
         <main id="main" className="mx-auto max-w-[1440px] px-4 pb-28 pt-4 md:pb-10 lg:px-6">
+          <SubTabs path={loc.pathname} />
           {children}
         </main>
       </div>
@@ -148,7 +183,7 @@ export function Shell({ children, user, onSignOut }: { children: ReactNode; user
       <nav className="safe-bottom fixed inset-x-0 bottom-0 z-30 border-t border-line bg-card md:hidden" aria-label="Điều hướng nhanh">
         <div className="grid grid-cols-5">
           {BOTTOM.map((i) => (
-            <NavLink key={i.to} to={i.to} end={i.to === "/"} className={({ isActive }) => cx("flex min-h-14 flex-col items-center justify-center gap-0.5 text-[11px]", isActive ? "font-semibold text-brand" : "text-muted")}>
+            <NavLink key={i.to} to={i.to} end={i.to === "/"} className={({ isActive }) => cx("flex min-h-14 flex-col items-center justify-center gap-0.5 text-[11px]", isActive || i.match?.includes(loc.pathname) ? "font-semibold text-brand" : "text-muted")}>
               {i.icon}
               {i.label}
             </NavLink>
@@ -169,12 +204,7 @@ export function Shell({ children, user, onSignOut }: { children: ReactNode; user
                 <X size={20} aria-hidden />
               </button>
             </div>
-            {NAV_GROUPS.map((g) => (
-              <div key={g.title} className="mt-2">
-                <div className="px-2.5 pb-1 text-[11px] font-semibold uppercase tracking-wide text-sidebar-ink/60">{g.title}</div>
-                <div className="grid grid-cols-2 gap-1">{g.items.map((i) => <SideLink key={i.to} item={i} collapsed={false} />)}</div>
-              </div>
-            ))}
+            <div className="grid grid-cols-2 gap-1">{NAV.map((i) => <SideLink key={i.label} item={i} collapsed={false} active={sectionOf(loc.pathname) === i} />)}</div>
             {user && (
               <button type="button" onClick={onSignOut} className="mt-4 flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-white/20 text-sm text-white">
                 <LogOut size={16} aria-hidden /> Đăng xuất

@@ -17,6 +17,8 @@ import thanhnien from "../../../../tests/fixtures/thanhnien.xml?raw";
 import tuoitre from "../../../../tests/fixtures/tuoitre.xml?raw";
 import dnuNn from "../../../../tests/fixtures/dnu-tin-tuc-nn.html?raw";
 import tvu from "../../../../tests/fixtures/tvu-home.html?raw";
+import baodongnai from "../../../../tests/fixtures/baodongnai-giaoduc.xml?raw";
+import sgddt from "../../../../tests/fixtures/sgddt-dongnai-home.html?raw";
 import type { Transport } from "../lib/api";
 
 export const DEMO_CAPTURED_AT = "2026-11-29T05:00:00.000Z";
@@ -28,7 +30,7 @@ const env: Env = {
   FIREBASE_PROJECT_ID: "demo",
   OWNER_UID: "demo-owner",
   ALLOWED_ORIGIN: "http://localhost",
-  GEMINI_MODEL: "gemini-2.5-flash-lite",
+  GEMINI_MODEL: "gemini-flash-lite-latest",
   GEMINI_ENABLED: "false",
   DEV_AUTH_BYPASS: "true",
 };
@@ -39,7 +41,7 @@ async function seed(): Promise<MemoryStore> {
   const s = new MemoryStore();
   for (const src of SEED_SOURCES) await s.createIfAbsent(COL.sources, src.id, src as never);
   const captured = new Date(DEMO_CAPTURED_AT);
-  const bodies: Record<string, string> = { congbao_bgddt: congbao, tuoitre_giaoduc: tuoitre, thanhnien_giaoduc: thanhnien, uni_dnu_nn: dnuNn, uni_tvu: tvu };
+  const bodies: Record<string, string> = { congbao_bgddt: congbao, tuoitre_giaoduc: tuoitre, thanhnien_giaoduc: thanhnien, uni_dnu_nn: dnuNn, uni_tvu: tvu, baodongnai_giaoduc: baodongnai, dongnai_sgddt_tin: sgddt, dongnai_sgddt_vb: sgddt };
   for (const [id, body] of Object.entries(bodies)) {
     const src = SEED_SOURCES.find((x) => x.id === id)!;
     await processSource(s, env, src, emptyState(id), captured, "local_cli", body);

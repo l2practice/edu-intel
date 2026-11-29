@@ -11,6 +11,7 @@ import {
   type Evidence,
   type Item,
   keywordRank,
+  policySignal,
   type LegalEvent,
   type Notification,
   parseModelJson,
@@ -209,16 +210,33 @@ async function buildBriefing(c: Ctx, items: Item[]) {
 route("GET", "/api/items", async (c, _p, uid) => {
   const sp = c.url.searchParams;
   const limit = Math.min(Number(sp.get("limit") ?? 30) || 30, 100);
-  const where: [string, "==", unknown][] = [];
-  const kind = sp.get("kind");
-  if (kind) where.push(["kind", "==", kind]);
-  const region = sp.get("region");
-  if (region) where.push(["region", "==", region]);
   const cursor = sp.get("cursor");
-  const rows = await c.store.query<Item>(COL.items, { where, orderBy: [{ field: "collectedAt", dir: "desc" }, { field: "id", dir: "desc" }], limit: limit + 1, startAfter: cursor ? cursor.split("|") : undefined });
+  const startAfter = cursor ? cursor.split("|") : undefined;
+  const order = [{ field: "collectedAt", dir: "desc" as const }, { field: "id", dir: "desc" as const }];
+  let rows: Item[];
+  if (sp.get("scope") === "dong_nai") {
+    // Đồng Nai education news: local sources (press + Sở GD&ĐT) plus national stories that
+    // mention Đồng Nai. University notices have their own tab. Two bounded queries, merged.
+    const [local, mentioned] = await Promise.all([
+      c.store.query<Item>(COL.items, { where: [["region", "==", "dong_nai"]], orderBy: order, limit: limit + 1, startAfter }),
+      c.store.query<Item>(COL.items, { where: [["topics", "array-contains", "dong_nai"]], orderBy: order, limit: limit + 1, startAfter }),
+    ]);
+    const seen = new Set<string>();
+    rows = [...local, ...mentioned]
+      .filter((i) => i.kind !== "university_notice" && (seen.has(i.id) ? false : (seen.add(i.id), true)))
+      .sort((a, b) => (b.collectedAt + b.id).localeCompare(a.collectedAt + a.id));
+  } else {
+    const where: [string, "==", unknown][] = [];
+    const kind = sp.get("kind");
+    if (kind) where.push(["kind", "==", kind]);
+    const region = sp.get("region");
+    if (region) where.push(["region", "==", region]);
+    rows = await c.store.query<Item>(COL.items, { where, orderBy: order, limit: limit + 1, startAfter });
+  }
   const page = rows.slice(0, limit);
   const reads = await c.store.getMany<ReadState>(COL.readStates(uid), page.map((i) => i.id));
-  let out = page.map((i) => withRead(i, reads.get(i.id)));
+  // Policy signal computed on read so older items benefit from rule updates.
+  let out = page.map((i) => ({ ...withRead(i, reads.get(i.id)), policy: policySignal(i.title, i.excerpt) }));
   const q = sp.get("q");
   if (q) out = keywordRank(q, out.map((i) => ({ ...i, text: `${i.excerpt ?? ""} ${i.legal?.identity.number ?? ""}` })), limit);
   if (sp.get("unread") === "1") out = out.filter((i) => !i.read);

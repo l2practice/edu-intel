@@ -28,6 +28,7 @@ import {
   parseFeed,
   parseFeedDate,
   parseHtmlList,
+  policySignal,
   planReminders,
   quotaWindow,
   reminderKey,
@@ -50,6 +51,9 @@ describe("time", () => {
   });
   it("parses Thanh Niên RFC822 with 2-digit year", () => {
     expect(parseFeedDate("Sun, 29 Nov 26 07:45:00 +0700")).toBe("2026-11-29T00:45:00.000Z");
+  });
+  it("parses zone-less ISO-like dates as Vietnam time (Báo Đồng Nai)", () => {
+    expect(parseFeedDate("2026-11-29 14:13:20")).toBe("2026-11-29T07:13:20.000Z");
   });
   it("parses GMT+7 suffix and ISO", () => {
     expect(parseFeedDate("Sun, 29 Nov 2026 11:59:36 GMT+7")).toBe("2026-11-29T04:59:36.000Z");
@@ -205,6 +209,16 @@ describe("html_list adapter on live-captured university pages", () => {
   it("off-site links are dropped", () => {
     const r = parseHtmlList('<a href="https://evil.example/tin/abc-def-ghi-jkl-mno">Một tiêu đề đủ dài để được tính là tin</a>', "https://www.tvu.edu.vn/", ["tvu.edu.vn"], { linkPattern: "/tin/" });
     expect(r).toEqual([]);
+  });
+});
+
+describe("policy signal", () => {
+  it("ranks news that cites legal instruments", () => {
+    const a = policySignal("Bộ GD&ĐT ban hành Thông tư 08/2026/TT-BGDĐT về chuẩn đầu ra ngoại ngữ");
+    expect(a.refs).toEqual(["08/2026/TT-BGDĐT"]);
+    expect(a.score).toBeGreaterThan(5);
+    expect(policySignal("Thu hồi Công văn số 6100/SGDĐT-KHTC ngày 12/10/2026").refs).toEqual(["6100/SGDĐT-KHTC"]);
+    expect(policySignal("Sinh viên đoạt giải hùng biện tiếng Anh").score).toBe(0);
   });
 });
 

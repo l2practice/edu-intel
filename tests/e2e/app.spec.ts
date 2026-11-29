@@ -84,7 +84,8 @@ test("mobile bottom navigation and touch targets", async ({ page }, info) => {
     expect(box!.height, `${name} touch target`).toBeGreaterThanOrEqual(44);
   }
   await nav.getByRole("button", { name: "Thêm" }).click();
-  await page.getByRole("dialog", { name: "Tất cả mục" }).getByRole("link", { name: "Cài đặt" }).click();
+  await page.getByRole("dialog", { name: "Tất cả mục" }).getByRole("link", { name: "Hệ thống" }).click();
+  await page.getByRole("navigation", { name: "Hệ thống" }).getByRole("link", { name: "Cài đặt" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Cài đặt" })).toBeVisible();
 });
 
@@ -114,4 +115,15 @@ test("settings shows the daily email preview", async ({ page }) => {
   await page.getByRole("button", { name: "Xem trước bản tin hôm nay" }).click();
   await expect(page.getByText(/Tiêu đề:/)).toBeVisible();
   await expect(page.frameLocator('iframe[title="Xem trước email"]').getByText("Mốc trong 7 ngày tới")).toBeVisible();
+});
+
+test("news, policy and Đồng Nai are sub-tabs of one section; Đồng Nai shows local sources", async ({ page }) => {
+  await enterDemo(page);
+  await page.evaluate(() => { history.pushState({}, "", "/tin-giao-duc"); dispatchEvent(new PopStateEvent("popstate")); });
+  const tabs = page.getByRole("navigation", { name: "Tin & chính sách" });
+  for (const t of ["Tin giáo dục", "Chính sách quốc gia", "Đồng Nai", "Thay đổi văn bản"]) await expect(tabs.getByRole("link", { name: t })).toBeVisible();
+  await tabs.getByRole("link", { name: "Đồng Nai" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Đồng Nai" })).toBeVisible();
+  await expect(page.getByText("Báo Đồng Nai", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("Sở GD&ĐT Đồng Nai · Văn bản").first()).toBeVisible();
 });

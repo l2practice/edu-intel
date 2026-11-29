@@ -238,7 +238,23 @@ function AiSettingsCard({ u, onSaved, models }: { u: Usage; onSaved: () => void;
         </label>
         <label className="grid gap-1 text-sm">
           Model
-          <input value={model} onChange={(e) => setModel(e.target.value.trim())} className={inp} spellCheck={false} />
+          {models.data?.available?.length ? (
+            <select value={model} onChange={(e) => setModel(e.target.value)} className={inp}>
+              {!models.data.available.includes(model) && <option value={model}>{model} (không còn khả dụng)</option>}
+              <option value="gemini-flash-lite-latest">gemini-flash-lite-latest (tự theo bản Flash-Lite mới nhất)</option>
+              <option value="gemini-flash-latest">gemini-flash-latest (tự theo bản Flash mới nhất)</option>
+              {models.data.available.filter((m) => !/-latest$/.test(m)).map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          ) : (
+            <>
+              <input value={model} onChange={(e) => setModel(e.target.value.trim())} className={inp} spellCheck={false} list="model-suggest" />
+              <datalist id="model-suggest">
+                <option value="gemini-flash-lite-latest" />
+                <option value="gemini-flash-latest" />
+              </datalist>
+              <span className="text-xs text-muted">Lưu khoá rồi bấm “Kiểm tra khoá & model” để chọn từ danh sách model khoá của bạn dùng được.</span>
+            </>
+          )}
         </label>
         <label className="flex min-h-11 items-center gap-2 text-sm">
           <input type="checkbox" className="h-5 w-5" checked={u.enabled} onChange={(e) => save.mutate({ enabled: e.target.checked })} />
@@ -246,7 +262,7 @@ function AiSettingsCard({ u, onSaved, models }: { u: Usage; onSaved: () => void;
         </label>
         <div className="flex flex-wrap gap-2">
           <Button type="submit" variant="primary" disabled={save.isPending || (!key && model === u.model)}>Lưu</Button>
-          <Button onClick={() => models.mutate()} disabled={!u.configured || models.isPending}>Kiểm tra khoá & model</Button>
+          <Button onClick={() => models.mutate()} disabled={!u.keyLast4 || models.isPending}>Kiểm tra khoá & model</Button>
           {u.keySource === "stored" && <Button variant="ghost" onClick={() => window.confirm("Xoá API key đã lưu?") && save.mutate({ apiKey: null })}>Xoá khoá</Button>}
         </div>
       </form>

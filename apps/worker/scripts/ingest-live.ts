@@ -17,7 +17,7 @@ import { COL } from "../src/store/types";
 
 const ids = process.argv.slice(2);
 const wanted = ids.length ? ids : ["congbao_bgddt", "tuoitre_giaoduc", "thanhnien_giaoduc", "gdtd_home", "vnexpress_giaoduc", "moet"];
-const env = { ENVIRONMENT: "local", OWNER_UID: "local-owner", FIREBASE_PROJECT_ID: "demo", ALLOWED_ORIGIN: "http://localhost:5173", GEMINI_MODEL: "gemini-2.5-flash-lite", GEMINI_ENABLED: "false" } as Env;
+const env = { ENVIRONMENT: "local", OWNER_UID: "local-owner", FIREBASE_PROJECT_ID: "demo", ALLOWED_ORIGIN: "http://localhost:5173", GEMINI_MODEL: "gemini-flash-lite-latest", GEMINI_ENABLED: "false" } as Env;
 
 const store = new MemoryStore();
 for (const s of SEED_SOURCES) await store.createIfAbsent(COL.sources, s.id, s as never);

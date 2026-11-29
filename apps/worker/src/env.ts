@@ -10,7 +10,7 @@ export interface Env {
   OWNER_UID: string;
   /** Exact origin of the web app, e.g. https://eduintel.pages.dev */
   ALLOWED_ORIGIN: string;
-  GEMINI_MODEL: string; // e.g. "gemini-2.5-flash-lite" — validated at runtime via models.list
+  GEMINI_MODEL: string; // e.g. "gemini-flash-lite-latest" (alias) — validated at runtime via models.list
   GEMINI_ENABLED: string; // "true" | "false"
   QUOTA_MAX_CALLS_PER_DAY?: string;
   QUOTA_MAX_INPUT_TOKENS_PER_DAY?: string;
