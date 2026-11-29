@@ -1,0 +1,191 @@
+import { type Evidence, formatDateOnly, formatVnDateTime, type LegalEvent } from "@eduintel/shared";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, BellRing, Check, ExternalLink, Eye, EyeOff, Pin, Star, X } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { get, post } from "../lib/api";
+import { appNow } from "../lib/clock";
+import { Badge, Button, cx, ErrorState, EvidenceLink, type ItemView, LegalStatusBadge, Skeleton, SourceBadge } from "./ui";
+
+interface Detail {
+  item: ItemView & { snoozedUntil?: string | null };
+  evidence: Evidence[];
+  events: LegalEvent[];
+  versions: { id: string; version: number; capturedAt: string; diffSummary: string | null }[];
+  analysis: null | { model: string; createdAt: string; droppedClaims: number; output: { summary: { text: string; evidence: { sourceId: string; quote: string }[] }[]; relevance: { level: string; reason: string }; affectedAudience: string[]; proposedActions: { title: string }[]; insufficientEvidence: boolean } };
+}
+
+const EVENT_LABEL: Record<string, string> = { issued: "Ban hành", published: "Đăng Công báo", effective: "Có hiệu lực", provision_effective: "Hiệu lực điều khoản", transitional_deadline: "Hạn chuyển tiếp", report_deadline: "Hạn báo cáo", expiry: "Hết hiệu lực", repeal: "Bãi bỏ", replacement: "Thay thế" };
+const VERIF: Record<string, [string, "ok" | "warn" | "neutral" | "bad"]> = { source_stated: ["Theo nguồn chính thức", "ok"], owner_confirmed: ["Bạn đã xác nhận", "ok"], ai_extracted: ["AI đề xuất — cần xem lại", "warn"], unverified: ["Chưa xác minh", "neutral"], rejected: ["Đã bác bỏ", "bad"] };
+
+function Row({ k, v }: { k: string; v: string | null | undefined }) {
+  return (
+    <div className="grid grid-cols-[150px_1fr] gap-2 py-1 text-sm">
+      <dt className="text-muted">{k}</dt>
+      <dd className="tabular">{v ?? <span className="text-muted">Chưa rõ</span>}</dd>
+    </div>
+  );
+}
+
+/** Desktop: right-hand panel. Mobile: full-screen dialog. */
+export function ItemDetail({ id, onClose }: { id: string; onClose: () => void }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["item", id], queryFn: () => get<Detail>(`/api/items/${id}`) });
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    closeRef.current?.focus();
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [id, onClose]);
+  const setState = useMutation({
+    mutationFn: (b: Record<string, unknown>) => post(`/api/items/${id}/state`, b),
+    onSuccess: () => qc.invalidateQueries(),
+  });
+  const confirm = useMutation({
+    mutationFn: ({ ev, decision }: { ev: string; decision: "confirm" | "reject" }) => post(`/api/legal/events/${ev}/confirm`, { decision }),
+    onSuccess: () => qc.invalidateQueries(),
+  });
+
+  const d = q.data;
+  const it = d?.item;
+  return (
+    <div role="dialog" aria-modal="false" aria-labelledby="detail-title" className="fixed inset-0 z-50 flex flex-col overflow-y-auto bg-card lg:static lg:z-auto lg:max-h-[calc(100dvh-7rem)] lg:rounded-xl lg:border lg:border-line">
+      <div className="sticky top-0 flex items-center gap-2 border-b border-line bg-card px-3 py-2">
+        <button ref={closeRef} type="button" onClick={onClose} className="grid h-11 w-11 place-items-center rounded-lg hover:bg-bg lg:h-9 lg:w-9" aria-label="Đóng chi tiết">
+          <ArrowLeft size={18} className="lg:hidden" aria-hidden />
+          <X size={18} className="hidden lg:block" aria-hidden />
+        </button>
+        <span className="text-sm font-medium text-muted">Chi tiết</span>
+        {it && (
+          <div className="ml-auto flex gap-1">
+            <Button variant="ghost" ariaLabel={it.read ? "Đánh dấu chưa đọc" : "Đánh dấu đã đọc"} onClick={() => setState.mutate({ read: !it.read })}>
+              {it.read ? <EyeOff size={16} aria-hidden /> : <Eye size={16} aria-hidden />}
+            </Button>
+            <Button variant="ghost" ariaLabel={it.saved ? "Bỏ lưu" : "Lưu"} onClick={() => setState.mutate({ saved: !it.saved })}>
+              <Star size={16} className={it.saved ? "fill-current text-warn" : ""} aria-hidden />
+            </Button>
+            <Button variant="ghost" ariaLabel={it.pinned ? "Bỏ ghim" : "Ghim"} onClick={() => setState.mutate({ pinned: !it.pinned })}>
+              <Pin size={16} className={it.pinned ? "fill-current text-brand" : ""} aria-hidden />
+            </Button>
+            <Button variant="ghost" ariaLabel="Tạm ẩn 1 ngày" title="Tạm ẩn 1 ngày" onClick={() => setState.mutate({ snoozedUntil: new Date(appNow().getTime() + 86_400_000).toISOString() })}>
+              <BellRing size={16} aria-hidden />
+            </Button>
+          </div>
+        )}
+      </div>
+      <div className="p-4">
+        {q.isLoading && <Skeleton lines={4} />}
+        {q.isError && <ErrorState error={q.error} retry={() => q.refetch()} />}
+        {it && d && (
+          <>
+            <div className="mb-2 flex flex-wrap gap-1.5">
+              <SourceBadge sourceId={it.sourceId} official={it.kind === "legal"} />
+              {it.legal && <LegalStatusBadge status={it.legal.status} verification={it.legal.statusVerification} />}
+              {it.topics.slice(0, 4).map((t) => <Badge key={t}>{t}</Badge>)}
+            </div>
+            <h2 id="detail-title" className="text-lg font-semibold leading-snug text-navy">{it.title}</h2>
+            <a href={it.canonicalUrl} target="_blank" rel="noopener noreferrer nofollow" className="mt-1 inline-flex items-center gap-1 text-sm text-brand hover:underline">
+              Mở văn bản gốc <ExternalLink size={13} aria-hidden />
+            </a>
+            {it.alsoSeenIn.length > 0 && (
+              <div className="mt-2 text-xs text-muted">
+                Cũng đăng tại: {it.alsoSeenIn.map((a) => <a key={a.url} className="mr-2 text-brand hover:underline" href={a.url} target="_blank" rel="noopener noreferrer nofollow">{a.sourceId}</a>)}
+              </div>
+            )}
+            {it.excerpt && <p className="mt-3 text-sm">{it.excerpt}</p>}
+
+            {it.legal && (
+              <section className="mt-4" aria-labelledby="sec-legal">
+                <h3 id="sec-legal" className="mb-1 text-sm font-semibold">Thông tin văn bản</h3>
+                <dl>
+                  <Row k="Số ký hiệu" v={it.legal.identity.number} />
+                  <Row k="Loại văn bản" v={it.legal.identity.docType} />
+                  <Row k="Cơ quan ban hành" v={it.legal.identity.issuer} />
+                  <Row k="Ngày ban hành" v={it.legal.identity.issuedDate ? formatDateOnly(it.legal.identity.issuedDate) : null} />
+                  <Row k="Công báo" v={it.legal.gazette ? `Số ${it.legal.gazette.issue ?? "?"} · ${formatDateOnly(it.legal.gazette.date)}` : null} />
+                  <Row k="Ngày hiệu lực" v={it.legal.effectiveDate ? `${formatDateOnly(it.legal.effectiveDate)} (${VERIF[it.legal.effectiveDateStatus]?.[0] ?? it.legal.effectiveDateStatus})` : null} />
+                </dl>
+                {it.legal.attachments.length > 0 && (
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {it.legal.attachments.map((a) => <a key={a.url} href={a.url} target="_blank" rel="noopener noreferrer nofollow" className="text-xs text-brand hover:underline">{a.label}</a>)}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {d.events.length > 0 && (
+              <section className="mt-4" aria-labelledby="sec-ev">
+                <h3 id="sec-ev" className="mb-1 text-sm font-semibold">Mốc thời gian</h3>
+                <ul className="grid gap-2">
+                  {d.events.sort((a, b) => a.date.localeCompare(b.date)).map((e) => {
+                    const v = VERIF[e.verification] ?? ["?", "neutral"];
+                    return (
+                      <li key={e.id} className="rounded-lg border border-line p-2 text-sm">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold tabular">{formatDateOnly(e.date)}</span>
+                          <span>{EVENT_LABEL[e.type] ?? e.type}{e.provision ? ` · ${e.provision}` : ""}</span>
+                          <Badge tone={v[1]}>{v[0]}</Badge>
+                          {e.needsOwnerReview && <Badge tone="warn">Chưa nhắc hạn — cần xác nhận</Badge>}
+                        </div>
+                        {e.needsOwnerReview && e.evidenceIds.length > 0 && (
+                          <div className="mt-2 flex gap-2">
+                            <Button onClick={() => confirm.mutate({ ev: e.id, decision: "confirm" })} disabled={confirm.isPending}><Check size={14} aria-hidden /> Xác nhận theo bằng chứng</Button>
+                            <Button variant="ghost" onClick={() => confirm.mutate({ ev: e.id, decision: "reject" })} disabled={confirm.isPending}>Bác bỏ</Button>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            )}
+
+            {d.evidence.length > 0 && (
+              <section className="mt-4 grid gap-2" aria-labelledby="sec-evd">
+                <h3 id="sec-evd" className="text-sm font-semibold">Bằng chứng</h3>
+                {d.evidence.map((e) => <EvidenceLink key={e.id} url={e.sourceUrl} quote={e.quote} locator={`${e.locator ?? ""} · ${e.producedBy === "parser" ? "trích tự động" : e.producedBy === "ai" ? "AI trích, đã đối chiếu nguyên văn" : "chủ sở hữu"}`} />)}
+              </section>
+            )}
+
+            <section className="mt-4" aria-labelledby="sec-ai">
+              <h3 id="sec-ai" className="mb-1 text-sm font-semibold">Phân tích AI</h3>
+              {d.analysis ? (
+                <div className="grid gap-2 text-sm">
+                  {d.analysis.output.insufficientEvidence && <Badge tone="warn">Không đủ căn cứ cho một số ý — đã lược bỏ {d.analysis.droppedClaims} ý không kiểm chứng được</Badge>}
+                  <ul className="list-disc pl-5">
+                    {d.analysis.output.summary.map((s, i) => (
+                      <li key={i}>
+                        {s.text} <span className="text-xs text-muted">— “{s.evidence[0]?.quote}”</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="text-xs text-muted">Mức liên quan: {d.analysis.output.relevance.level} · {d.analysis.output.relevance.reason}</div>
+                  <div className="text-xs text-muted">Model {d.analysis.model} · {formatVnDateTime(d.analysis.createdAt)}</div>
+                </div>
+              ) : (
+                <p className="text-sm text-muted">Chưa được phân tích{it.aiAnalyzedAt ? "" : " (AI có thể đang tắt hoặc chờ hạn mức)"}.</p>
+              )}
+            </section>
+
+            <section className="mt-4" aria-labelledby="sec-meta">
+              <h3 id="sec-meta" className="mb-1 text-sm font-semibold">Thời điểm</h3>
+              <dl>
+                <Row k="Đăng (theo nguồn)" v={it.publishedAt ? formatVnDateTime(it.publishedAt) : null} />
+                <Row k="Thu thập" v={formatVnDateTime(it.collectedAt)} />
+                <Row k="Kiểm tra gần nhất" v={it.lastCheckedAt ? formatVnDateTime(it.lastCheckedAt) : null} />
+                <Row k="Thay đổi gần nhất" v={it.lastChangedAt ? formatVnDateTime(it.lastChangedAt) : null} />
+                <Row k="AI phân tích" v={it.aiAnalyzedAt ? formatVnDateTime(it.aiAnalyzedAt) : null} />
+                <Row k="Phiên bản" v={`v${it.version}`} />
+              </dl>
+              {d.versions.length > 1 && (
+                <ol className={cx("mt-2 grid gap-1 text-xs")}>
+                  {d.versions.sort((a, b) => b.version - a.version).map((v) => <li key={v.id}>v{v.version} · {formatVnDateTime(v.capturedAt)} · {v.diffSummary ?? "bản đầu"}</li>)}
+                </ol>
+              )}
+            </section>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

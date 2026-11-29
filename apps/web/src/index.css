@@ -1,0 +1,128 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+  --c-navy: #17345b;
+  --c-blue: #2563eb;
+  --c-bg: #f5f7fa;
+  --c-card: #ffffff;
+  --c-text: #1e293b;
+  --c-muted: #64748b;
+  --c-border: #e2e8f0;
+  --c-amber: #b45309;
+  --c-amber-bg: #fef3c7;
+  --c-red: #b91c1c;
+  --c-red-bg: #fee2e2;
+  --c-green: #15803d;
+  --c-green-bg: #dcfce7;
+  --c-blue-bg: #dbeafe;
+  --c-sidebar: #17345b;
+  --c-sidebar-text: #dbe4f0;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --c-navy: #9db8e0;
+    --c-blue: #60a5fa;
+    --c-bg: #0f172a;
+    --c-card: #1e293b;
+    --c-text: #e2e8f0;
+    --c-muted: #94a3b8;
+    --c-border: #334155;
+    --c-amber: #fbbf24;
+    --c-amber-bg: #422006;
+    --c-red: #f87171;
+    --c-red-bg: #450a0a;
+    --c-green: #4ade80;
+    --c-green-bg: #052e16;
+    --c-blue-bg: #172554;
+    --c-sidebar: #0b1730;
+    --c-sidebar-text: #cbd5e1;
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --c-navy: #9db8e0;
+  --c-blue: #60a5fa;
+  --c-bg: #0f172a;
+  --c-card: #1e293b;
+  --c-text: #e2e8f0;
+  --c-muted: #94a3b8;
+  --c-border: #334155;
+  --c-amber: #fbbf24;
+  --c-amber-bg: #422006;
+  --c-red: #f87171;
+  --c-red-bg: #450a0a;
+  --c-green: #4ade80;
+  --c-green-bg: #052e16;
+  --c-blue-bg: #172554;
+  --c-sidebar: #0b1730;
+  --c-sidebar-text: #cbd5e1;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-navy: var(--c-navy);
+  --color-brand: var(--c-blue);
+  --color-bg: var(--c-bg);
+  --color-card: var(--c-card);
+  --color-ink: var(--c-text);
+  --color-muted: var(--c-muted);
+  --color-line: var(--c-border);
+  --color-warn: var(--c-amber);
+  --color-warn-bg: var(--c-amber-bg);
+  --color-bad: var(--c-red);
+  --color-bad-bg: var(--c-red-bg);
+  --color-ok: var(--c-green);
+  --color-ok-bg: var(--c-green-bg);
+  --color-info-bg: var(--c-blue-bg);
+  --color-sidebar: var(--c-sidebar);
+  --color-sidebar-ink: var(--c-sidebar-text);
+  --font-sans: "Be Vietnam Pro", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+html,
+body {
+  background: var(--c-bg);
+  color: var(--c-text);
+  font-family: var(--font-sans);
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  overflow-x: hidden;
+}
+
+:focus-visible {
+  outline: 2px solid var(--c-blue);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Grid items default to min-width:auto, so wide content (tables, long URLs) would stretch the
+   implicit track past the viewport. Let every grid child shrink; wide content scrolls inside
+   its own overflow-x-auto container instead of the page. */
+.grid > * {
+  min-width: 0;
+}

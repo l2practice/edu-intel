@@ -266,6 +266,14 @@ route("GET", "/api/saved", async (c, _p, uid) => {
   return json({ items: rs.flatMap((r) => (items.get(r.itemId) ? [withRead(items.get(r.itemId)!, r)] : [])), asOf: c.now.toISOString() });
 });
 
+/** Documents whose content changed after first capture (version ≥ 2), newest first. */
+route("GET", "/api/changes", async (c) => {
+  const versions = await c.store.query<{ id: string; itemId: string; version: number; capturedAt: string; diffSummary: string | null }>(COL.versions, { where: [["version", ">=", 2]], orderBy: [{ field: "version" }], limit: 100 });
+  versions.sort((a, b) => b.capturedAt.localeCompare(a.capturedAt));
+  const items = await c.store.getMany<Item>(COL.items, versions.map((v) => v.itemId));
+  return json({ changes: versions.map((v) => ({ ...v, item: items.get(v.itemId) ?? null })), asOf: c.now.toISOString(), sync: (await scopeStatuses(c)).legal });
+});
+
 // ───────────────────────── Legal matrix ─────────────────────────
 
 route("GET", "/api/legal/events", async (c) => {
@@ -529,7 +537,7 @@ route(
     const code = c.url.searchParams.get("code");
     const state = c.url.searchParams.get("state");
     const back = new URL(c.env.ALLOWED_ORIGIN);
-    back.pathname = "/kho-luu-tru";
+    back.pathname = "/cong-van-dnu";
     if (!code || !state) {
       back.searchParams.set("drive", "denied");
       return Response.redirect(back.toString(), 302);

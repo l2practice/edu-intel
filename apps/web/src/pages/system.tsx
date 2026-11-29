@@ -1,0 +1,297 @@
+import { formatVnDateTime, relativeVi, type Source, type SourceCheck, type SourceState, SYNC_STATE_LABEL, type SyncStatus } from "@eduintel/shared";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { PlayCircle, Save } from "lucide-react";
+import { useState } from "react";
+import { Badge, Button, Card, cx, EmptyState, ErrorState, PageHeader, Skeleton, StatTile } from "../components/ui";
+import { ApiError, get, mode, patch, post } from "../lib/api";
+import { clearLocalData } from "../lib/auth";
+import { appNow } from "../lib/clock";
+
+type SourceRow = Source & { state: SourceState | null; sync: Omit<SyncStatus, "scope">; adapterSupported: boolean };
+const useSources = () => useQuery({ queryKey: ["sources"], queryFn: () => get<{ sources: SourceRow[]; asOf: string }>("/api/sources") });
+
+const VER_TONE: Record<string, "ok" | "neutral" | "bad" | "warn"> = { verified: "ok", candidate: "neutral", failing: "bad", blocked: "bad", disabled: "neutral" };
+const VER_LABEL: Record<string, string> = { verified: "Đã xác minh", candidate: "Ứng viên", failing: "Đang lỗi", blocked: "Bị chặn", disabled: "Tắt" };
+
+// ───────────────────────── Source management ─────────────────────────
+
+export function SourcesPage() {
+  const q = useSources();
+  const qc = useQueryClient();
+  const [edit, setEdit] = useState<string | null>(null);
+  const seed = useMutation({ mutationFn: () => post<{ created: number }>("/api/sources/seed"), onSuccess: () => qc.invalidateQueries() });
+  return (
+    <>
+      <PageHeader
+        title="Quản lý nguồn"
+        subtitle="Danh mục nguồn có thể chỉnh sửa. Nguồn chỉ được gắn “Đã xác minh” sau khi tải và phân tích thật thành công. Tôn trọng robots/điều khoản; không vượt đăng nhập, paywall, CAPTCHA."
+        scope="sources"
+        actions={<Button onClick={() => seed.mutate()} disabled={seed.isPending}>Nạp danh mục ứng viên{seed.data ? ` (+${seed.data.created})` : ""}</Button>}
+      />
+      {q.isLoading ? <Skeleton /> : q.isError ? <ErrorState error={q.error} /> : q.data!.sources.length === 0 ? (
+        <EmptyState title="Chưa có nguồn">Bấm “Nạp danh mục ứng viên” để thêm các nguồn gợi ý (chưa được xác minh).</EmptyState>
+      ) : (
+        <div className="grid gap-2">
+          {q.data!.sources.map((s) => edit === s.id ? <SourceEditor key={s.id} s={s} onDone={() => setEdit(null)} /> : (
+            <Card key={s.id} as="article" className="p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-semibold">{s.name}</h2>
+                <Badge tone={VER_TONE[s.verification]}>{VER_LABEL[s.verification]}</Badge>
+                {!s.enabled && <Badge>Đang tắt</Badge>}
+                {!s.adapterSupported && <Badge tone="warn">Adapter “{s.adapter}” chưa có</Badge>}
+                <Badge>{s.trustTier}</Badge>
+                <Badge>{s.region}</Badge>
+                <span className="text-xs text-muted">mỗi {s.cadenceMinutes} phút</span>
+                <Button variant="ghost" className="ml-auto" onClick={() => setEdit(s.id)}>Sửa</Button>
+              </div>
+              <a href={s.url} target="_blank" rel="noopener noreferrer nofollow" className="mt-1 block truncate text-xs text-brand hover:underline">{s.url}</a>
+              {s.notes && <p className="mt-1 text-xs text-muted">{s.notes}</p>}
+            </Card>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}
+
+function SourceEditor({ s, onDone }: { s: SourceRow; onDone: () => void }) {
+  const qc = useQueryClient();
+  const [f, setF] = useState({ name: s.name, url: s.url, cadenceMinutes: s.cadenceMinutes, enabled: s.enabled, allowedHosts: s.allowedHosts.join(", "), notes: s.notes ?? "" });
+  const save = useMutation({
+    mutationFn: () => patch(`/api/sources/${s.id}`, { ...f, allowedHosts: f.allowedHosts.split(",").map((h) => h.trim()).filter(Boolean), notes: f.notes || null }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["sources"] }); onDone(); },
+  });
+  const inp = "h-10 w-full rounded-lg border border-line bg-bg px-3 text-sm";
+  return (
+    <Card as="article" className="p-3">
+      <form className="grid gap-2 md:grid-cols-2" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+        <label className="grid gap-1 text-xs">Tên<input className={inp} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
+        <label className="grid gap-1 text-xs">URL (HTTPS)<input className={inp} type="url" value={f.url} onChange={(e) => setF({ ...f, url: e.target.value })} /></label>
+        <label className="grid gap-1 text-xs">Chu kỳ (phút, ≥ 30)<input className={inp} type="number" min={30} value={f.cadenceMinutes} onChange={(e) => setF({ ...f, cadenceMinutes: Number(e.target.value) })} /></label>
+        <label className="grid gap-1 text-xs">Tên miền được phép (cách nhau dấu phẩy)<input className={inp} value={f.allowedHosts} onChange={(e) => setF({ ...f, allowedHosts: e.target.value })} /></label>
+        <label className="grid gap-1 text-xs md:col-span-2">Ghi chú<input className={inp} value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} /></label>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.enabled} onChange={(e) => setF({ ...f, enabled: e.target.checked })} className="h-5 w-5" /> Bật</label>
+        <div className="flex gap-2 md:justify-end">
+          <Button variant="ghost" onClick={onDone}>Huỷ</Button>
+          <Button type="submit" variant="primary" disabled={save.isPending}><Save size={14} aria-hidden /> Lưu</Button>
+        </div>
+        {save.isError && <p className="text-sm text-bad md:col-span-2">{save.error instanceof ApiError ? save.error.message : "Lỗi"}</p>}
+      </form>
+    </Card>
+  );
+}
+
+// ───────────────────────── Source health ─────────────────────────
+
+export function SourceHealthPage() {
+  const q = useSources();
+  const qc = useQueryClient();
+  const now = appNow();
+  const [checks, setChecks] = useState<string | null>(null);
+  const test = useMutation({ mutationFn: (id: string) => post<{ ok: boolean; message?: string; check?: SourceCheck }>(`/api/sources/${id}/test`), onSettled: () => qc.invalidateQueries() });
+  const enabled = q.data?.sources.filter((s) => s.enabled) ?? [];
+  return (
+    <>
+      <PageHeader title="Sức khỏe nguồn" subtitle="Trạng thái từng nguồn. “Không có mục mới” khác “lỗi”: một lần kiểm tra thành công mà không có gì mới vẫn là bình thường." scope="sources" />
+      {q.isLoading ? <Skeleton /> : q.isError ? <ErrorState error={q.error} /> : (
+        <>
+          <div className="mb-4 grid grid-cols-2 gap-2 md:grid-cols-4">
+            <StatTile label="Nguồn đang bật" value={enabled.length} />
+            <StatTile label="Bình thường" value={enabled.filter((s) => s.sync.state === "fresh").length} tone="ok" />
+            <StatTile label="Cũ / một phần" value={enabled.filter((s) => s.sync.state === "stale" || s.sync.state === "partial").length} tone="warn" />
+            <StatTile label="Lỗi / chưa chạy" value={enabled.filter((s) => s.sync.state === "failed" || s.sync.state === "never_synced").length} tone="bad" />
+          </div>
+          <div className="overflow-x-auto rounded-xl border border-line bg-card">
+            <table className="w-full min-w-[880px] text-sm">
+              <thead className="bg-bg text-left text-xs text-muted">
+                <tr><th className="px-3 py-2">Nguồn</th><th>Trạng thái</th><th>Thành công gần nhất</th><th>Lần thử gần nhất</th><th>Kế tiếp</th><th>Lỗi liên tiếp</th><th>Lần gần nhất</th><th /></tr>
+              </thead>
+              <tbody>
+                {enabled.map((s) => (
+                  <tr key={s.id} className="border-t border-line align-top">
+                    <td className="px-3 py-2"><div className="font-medium">{s.name}</div><Badge tone={VER_TONE[s.verification]}>{VER_LABEL[s.verification]}</Badge></td>
+                    <td className="py-2"><Badge tone={s.sync.state === "fresh" ? "ok" : s.sync.state === "failed" ? "bad" : s.sync.state === "never_synced" ? "neutral" : "warn"}>{SYNC_STATE_LABEL[s.sync.state]}</Badge></td>
+                    <td className="py-2 text-xs tabular">{s.state?.lastSuccessAt ? <>{formatVnDateTime(s.state.lastSuccessAt)}<br /><span className="text-muted">{relativeVi(s.state.lastSuccessAt, now)}</span></> : "chưa có"}</td>
+                    <td className="py-2 text-xs tabular">{s.state?.lastAttemptAt ? formatVnDateTime(s.state.lastAttemptAt) : "chưa có"}</td>
+                    <td className="py-2 text-xs tabular">{s.adapterSupported ? (s.state?.nextDueAt ? relativeVi(s.state.nextDueAt, now) : "lượt kế tiếp") : "—"}</td>
+                    <td className="py-2 tabular">{s.state?.consecutiveErrors ?? 0}</td>
+                    <td className="py-2 text-xs">
+                      {s.state ? <>{s.state.lastStatus} · thấy {s.state.lastItemCount ?? 0}, mới {s.state.lastNewCount ?? 0}</> : "—"}
+                      {s.state?.lastError && <div className="text-bad">{s.state.lastError}</div>}
+                    </td>
+                    <td className="py-2 pr-3">
+                      <div className="flex gap-1">
+                        <Button variant="ghost" disabled={!s.adapterSupported || test.isPending || mode === "demo"} onClick={() => test.mutate(s.id)} title={mode === "demo" ? "Không khả dụng trong DEMO" : "Kiểm tra trực tiếp ngay"}><PlayCircle size={14} aria-hidden /> Kiểm tra</Button>
+                        <Button variant="ghost" onClick={() => setChecks(checks === s.id ? null : s.id)}>Lịch sử</Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {test.data && <p className="mt-2 text-sm">{test.data.check ? `Kết quả: ${test.data.check.outcome}, thấy ${test.data.check.itemsSeen} mục${test.data.check.error ? ` — ${test.data.check.error}` : ""}` : test.data.message}</p>}
+          {test.isError && <div className="mt-2"><ErrorState error={test.error} /></div>}
+          {checks && <ChecksTable sourceId={checks} />}
+        </>
+      )}
+    </>
+  );
+}
+
+function ChecksTable({ sourceId }: { sourceId: string }) {
+  const q = useQuery({ queryKey: ["checks", sourceId], queryFn: () => get<{ checks: SourceCheck[] }>(`/api/sources/${sourceId}/checks`) });
+  return (
+    <Card className="mt-4">
+      <h2 className="mb-2 text-sm font-semibold">Lịch sử kiểm tra: {sourceId}</h2>
+      {q.data?.checks.length ? (
+        <ul className="grid gap-1 text-xs tabular">{q.data.checks.map((c) => <li key={c.id}>{formatVnDateTime(c.startedAt)} · {c.runner} · {c.outcome} · HTTP {c.httpStatus ?? "-"} · thấy {c.itemsSeen} / mới {c.itemsNew} / đổi {c.itemsChanged} · {c.durationMs ?? "?"} ms {c.error && <span className="text-bad">· {c.error}</span>}</li>)}</ul>
+      ) : <p className="text-sm text-muted">Chưa có lần kiểm tra nào.</p>}
+    </Card>
+  );
+}
+
+// ───────────────────────── Logs ─────────────────────────
+
+export function LogsPage() {
+  const q = useQuery({ queryKey: ["audit"], queryFn: () => get<{ logs: { id: string; at: string; actor: string; action: string; target: string | null; detail: string | null }[] }>("/api/audit") });
+  return (
+    <>
+      <PageHeader title="Nhật ký" subtitle="Thao tác của chủ sở hữu và hệ thống. Nhật ký không chứa nội dung tài liệu, token hay dữ liệu bí mật. Lịch sử kiểm tra từng nguồn xem ở Sức khỏe nguồn." scope="sources" />
+      {q.isLoading ? <Skeleton /> : q.isError ? <ErrorState error={q.error} /> : q.data!.logs.length === 0 ? <EmptyState title="Chưa có nhật ký" /> : (
+        <ul className="grid gap-1 text-sm">{q.data!.logs.map((l) => <li key={l.id} className="rounded-lg border border-line bg-card px-3 py-2"><span className="tabular text-xs text-muted">{formatVnDateTime(l.at)}</span> · <Badge>{l.actor}</Badge> {l.action} {l.target && <code className="text-xs">{l.target}</code>} {l.detail && <span className="text-xs text-muted">— {l.detail}</span>}</li>)}</ul>
+      )}
+    </>
+  );
+}
+
+// ───────────────────────── AI & quota ─────────────────────────
+
+interface Usage {
+  configured: boolean;
+  reason: string | null;
+  model: string;
+  policy: { maxCallsPerDay: number; maxInputTokensPerDay: number; stopAtFraction: number; resetTimeZone: string };
+  window: { start: string; end: string };
+  usage: { calls: number; estInputTokens: number; estOutputTokens: number; rateLimited: number; blockedUntil: string | null };
+  canSpendNow: { ok: boolean; reason?: string; retryAt?: string | null };
+  note: string;
+  asOf: string;
+}
+
+export function AiQuotaPage() {
+  const q = useQuery({ queryKey: ["ai-usage"], queryFn: () => get<Usage>("/api/ai/usage") });
+  const models = useMutation({ mutationFn: () => get<{ ok: boolean; message: string; available?: string[] }>("/api/ai/models") });
+  const u = q.data;
+  const bar = (v: number, max: number) => (
+    <div className="h-2.5 w-full rounded-full bg-line" role="progressbar" aria-valuenow={v} aria-valuemin={0} aria-valuemax={max}>
+      <div className={cx("h-2.5 rounded-full", v / max > 0.8 ? "bg-bad" : v / max > 0.5 ? "bg-warn" : "bg-ok")} style={{ width: `${Math.min(100, (v / max) * 100)}%` }} />
+    </div>
+  );
+  return (
+    <>
+      <PageHeader title="AI & hạn mức" subtitle="Gemini Developer API (gói miễn phí). Không có phương án trả phí dự phòng: khi gần hết hạn mức, hệ thống tự dừng và chờ chu kỳ sau. Tìm kiếm Google (grounding) đang tắt." scope="ai" />
+      {q.isLoading ? <Skeleton /> : q.isError ? <ErrorState error={q.error} /> : u && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <Card>
+            <h2 className="mb-2 font-semibold text-navy">Cấu hình</h2>
+            <dl className="grid gap-1 text-sm">
+              <div><dt className="inline text-muted">Trạng thái: </dt><dd className="inline">{u.configured ? <Badge tone="ok">Đã cấu hình</Badge> : <Badge tone="warn">{u.reason}</Badge>}</dd></div>
+              <div><dt className="inline text-muted">Model: </dt><dd className="inline"><code>{u.model}</code></dd></div>
+              <div><dt className="inline text-muted">Chu kỳ hạn mức: </dt><dd className="inline tabular">{formatVnDateTime(u.window.start)} → {formatVnDateTime(u.window.end)}</dd></div>
+              <div><dt className="inline text-muted">Múi giờ đặt lại (giả định, cần kiểm chứng): </dt><dd className="inline">{u.policy.resetTimeZone}</dd></div>
+            </dl>
+            <Button className="mt-3" onClick={() => models.mutate()} disabled={!u.configured || models.isPending || mode === "demo"}>Kiểm tra model khả dụng</Button>
+            {models.data && <p className={cx("mt-2 text-sm", models.data.ok ? "text-ok" : "text-bad")}>{models.data.message}{models.data.available?.length ? ` · Flash khả dụng: ${models.data.available.join(", ")}` : ""}</p>}
+            {models.isError && <p className="mt-2 text-sm text-bad">{models.error instanceof ApiError ? models.error.message : "Lỗi"}</p>}
+          </Card>
+          <Card>
+            <h2 className="mb-2 font-semibold text-navy">Sử dụng ước tính hôm nay</h2>
+            <div className="grid gap-3 text-sm">
+              <div><div className="mb-1 flex justify-between"><span>Số lần gọi</span><span className="tabular">{u.usage.calls} / {u.policy.maxCallsPerDay} (dừng ở {Math.round(u.policy.stopAtFraction * 100)}%)</span></div>{bar(u.usage.calls, u.policy.maxCallsPerDay)}</div>
+              <div><div className="mb-1 flex justify-between"><span>Token đầu vào (ước tính)</span><span className="tabular">{u.usage.estInputTokens.toLocaleString("vi-VN")} / {u.policy.maxInputTokensPerDay.toLocaleString("vi-VN")}</span></div>{bar(u.usage.estInputTokens, u.policy.maxInputTokensPerDay)}</div>
+              <div>Token đầu ra (theo usageMetadata): <span className="tabular">{u.usage.estOutputTokens.toLocaleString("vi-VN")}</span></div>
+              <div>Số lần bị giới hạn (429): <span className="tabular">{u.usage.rateLimited}</span>{u.usage.blockedUntil && <> · tạm dừng tới {formatVnDateTime(u.usage.blockedUntil)}</>}</div>
+              <div>{u.canSpendNow.ok ? <Badge tone="ok">Có thể gọi AI</Badge> : <Badge tone="warn">Đang dừng: {u.canSpendNow.reason}</Badge>}</div>
+            </div>
+            <p className="mt-3 text-xs text-muted">{u.note}</p>
+          </Card>
+        </div>
+      )}
+    </>
+  );
+}
+
+// ───────────────────────── Settings ─────────────────────────
+
+interface Prefs { reminderOffsets: number[]; allowCloudAiForInternal: boolean; aiPrivacyAcknowledgedAt: string | null; theme: "light" | "dark" | "system" }
+
+export function SettingsPage() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["prefs"], queryFn: () => get<{ prefs: Prefs; asOf: string }>("/api/prefs") });
+  const save = useMutation({ mutationFn: (b: Record<string, unknown>) => patch("/api/prefs", b), onSuccess: () => qc.invalidateQueries({ queryKey: ["prefs"] }) });
+  const p = q.data?.prefs;
+  const OFFS = [30, 14, 7, 3, 1, 0];
+  return (
+    <>
+      <PageHeader title="Cài đặt" subtitle="Nhắc hạn, quyền xử lý AI, giao diện và dữ liệu trên thiết bị." loadedAt={q.data?.asOf ?? null} />
+      {q.isLoading ? <Skeleton /> : q.isError ? <ErrorState error={q.error} /> : p && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          <Card>
+            <h2 className="mb-2 font-semibold text-navy">Nhắc hạn</h2>
+            <p className="mb-2 text-sm text-muted">Nhắc lúc 07:00 (giờ Việt Nam) trước mốc hiệu lực/hạn. Chỉ áp dụng cho mốc có bằng chứng.</p>
+            <fieldset className="flex flex-wrap gap-3">
+              <legend className="sr-only">Số ngày nhắc trước</legend>
+              {OFFS.map((o) => (
+                <label key={o} className="flex min-h-11 items-center gap-2 text-sm">
+                  <input type="checkbox" className="h-5 w-5" checked={p.reminderOffsets.includes(o)} onChange={(e) => save.mutate({ reminderOffsets: e.target.checked ? [...p.reminderOffsets, o] : p.reminderOffsets.filter((x) => x !== o) })} />
+                  {o === 0 ? "Đúng ngày" : `${o} ngày`}
+                </label>
+              ))}
+            </fieldset>
+          </Card>
+          <Card>
+            <h2 className="mb-2 font-semibold text-navy">Quyền xử lý AI với tài liệu riêng</h2>
+            <ul className="mb-2 list-disc pl-5 text-sm text-muted">
+              <li>Tài liệu <b>Mật</b>: không bao giờ gửi tới AI đám mây.</li>
+              <li>Tài liệu <b>Nội bộ</b>: chỉ khi bạn bật mục dưới đây <i>và</i> xác nhận từng tệp.</li>
+              <li>Gói miễn phí Gemini có thể dùng dữ liệu để cải thiện sản phẩm — hãy đọc chính sách trước khi bật.</li>
+            </ul>
+            <label className="flex min-h-11 items-center gap-2 text-sm">
+              <input type="checkbox" className="h-5 w-5" checked={!!p.aiPrivacyAcknowledgedAt} onChange={(e) => save.mutate({ acknowledgeAiPrivacy: e.target.checked })} />
+              Tôi đã đọc chính sách dữ liệu của nhà cung cấp AI{p.aiPrivacyAcknowledgedAt ? ` (${formatVnDateTime(p.aiPrivacyAcknowledgedAt)})` : ""}
+            </label>
+            <label className="flex min-h-11 items-center gap-2 text-sm">
+              <input type="checkbox" className="h-5 w-5" disabled={!p.aiPrivacyAcknowledgedAt} checked={p.allowCloudAiForInternal} onChange={(e) => save.mutate({ allowCloudAiForInternal: e.target.checked })} />
+              Cho phép AI đám mây với tài liệu Nội bộ (vẫn cần xác nhận từng tệp)
+            </label>
+          </Card>
+          <Card>
+            <h2 className="mb-2 font-semibold text-navy">Giao diện</h2>
+            <div className="flex gap-2" role="radiogroup" aria-label="Chủ đề màu">
+              {(["system", "light", "dark"] as const).map((t) => (
+                <Button key={t} variant={p.theme === t ? "primary" : "secondary"} onClick={() => { applyTheme(t); save.mutate({ theme: t }); }}>{t === "system" ? "Theo hệ thống" : t === "light" ? "Sáng" : "Tối"}</Button>
+              ))}
+            </div>
+          </Card>
+          <Card>
+            <h2 className="mb-2 font-semibold text-navy">Dữ liệu trên thiết bị</h2>
+            <p className="mb-2 text-sm text-muted">Ứng dụng chỉ lưu đệm giao diện (không lưu dữ liệu riêng tư). Đăng xuất sẽ xoá toàn bộ bộ nhớ đệm.</p>
+            <Button onClick={() => { void clearLocalData().then(() => window.alert("Đã xoá bộ nhớ đệm trên thiết bị này.")); }}>Xoá bộ nhớ đệm</Button>
+          </Card>
+        </div>
+      )}
+    </>
+  );
+}
+
+export function applyTheme(t: "light" | "dark" | "system") {
+  const el = document.documentElement;
+  if (t === "system") el.removeAttribute("data-theme");
+  else el.setAttribute("data-theme", t);
+  try {
+    localStorage.setItem("eduintel:theme", t);
+  } catch {
+    /* ignore */
+  }
+}

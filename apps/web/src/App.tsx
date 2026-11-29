@@ -1,0 +1,184 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { LogIn, PlayCircle, ShieldCheck } from "lucide-react";
+import { useEffect, useState } from "react";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { Shell } from "./components/Shell";
+import { Button, Card } from "./components/ui";
+import { ApiError, clearTransport, get, httpTransport, setTransport } from "./lib/api";
+import { idToken, onUser, signInWithGoogle, signOutAndClear } from "./lib/auth";
+import { setFrozenNow } from "./lib/clock";
+import { isConfigured } from "./lib/config";
+import { DnuDocsPage, UniversitiesPage, BenchmarkPage } from "./pages/dnu";
+import { GlancePage } from "./pages/glance";
+import { ArchivePage, DongNaiPage, NewsPage, PolicyPage, SavedPage } from "./pages/lists";
+import { MatrixPage } from "./pages/matrix";
+import { AiQuotaPage, LogsPage, SettingsPage, SourceHealthPage, SourcesPage } from "./pages/system";
+import { AssistantPage, ChangesPage, DashboardPage, NotificationsPage, TasksPage } from "./pages/work";
+
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 60_000,
+      retry: (n, e) => !(e instanceof ApiError && [401, 403, 404].includes(e.status)) && n < 2,
+      refetchOnWindowFocus: true,
+    },
+  },
+});
+
+type Phase = { k: "boot" } | { k: "setup" } | { k: "signin"; error?: string } | { k: "denied"; email: string } | { k: "ready"; user: string | null; demo: boolean };
+
+function isDemoRequested(): boolean {
+  try {
+    return sessionStorage.getItem("eduintel:demo") === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function App() {
+  const [phase, setPhase] = useState<Phase>({ k: "boot" });
+
+  const startDemo = async () => {
+    const [{ demoTransport, DEMO_NOW }] = await Promise.all([import("./demo/demoTransport")]);
+    try {
+      sessionStorage.setItem("eduintel:demo", "1");
+    } catch {
+      /* ignore */
+    }
+    setFrozenNow(DEMO_NOW);
+    setTransport(demoTransport(), "demo");
+    setPhase({ k: "ready", user: null, demo: true });
+  };
+
+  const exitDemo = () => {
+    try {
+      sessionStorage.removeItem("eduintel:demo");
+    } catch {
+      /* ignore */
+    }
+    queryClient.clear();
+    clearTransport();
+    setFrozenNow(null);
+    window.location.href = "/";
+  };
+
+  useEffect(() => {
+    if (isDemoRequested()) {
+      void startDemo();
+      return;
+    }
+    if (!isConfigured) {
+      setPhase({ k: "setup" });
+      return;
+    }
+    let unsub: (() => void) | undefined;
+    void onUser(async (u) => {
+      if (!u) {
+        clearTransport();
+        setPhase({ k: "signin" });
+        return;
+      }
+      setTransport(httpTransport(idToken), "live");
+      try {
+        await get("/api/prefs"); // verifies owner on the server
+        setPhase({ k: "ready", user: u.email ?? u.uid, demo: false });
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 403) setPhase({ k: "denied", email: u.email ?? u.uid });
+        else setPhase({ k: "ready", user: u.email ?? u.uid, demo: false }); // offline etc: pages show honest errors
+      }
+    }).then((f) => (unsub = f));
+    return () => unsub?.();
+  }, []);
+
+  const signOut = async () => {
+    queryClient.clear();
+    await signOutAndClear();
+    setPhase({ k: "signin" });
+  };
+
+  if (phase.k === "boot") return <Centered><p className="text-muted">Đang khởi động…</p></Centered>;
+  if (phase.k === "setup") return <SetupScreen onDemo={startDemo} />;
+  if (phase.k === "signin")
+    return (
+      <Centered>
+        <Card className="w-full max-w-sm text-center">
+          <h1 className="text-xl font-semibold text-navy">EduIntel</h1>
+          <p className="mt-1 text-sm text-muted">Ứng dụng riêng tư cho một chủ sở hữu.</p>
+          <Button variant="primary" className="mt-4 w-full" onClick={() => signInWithGoogle().catch((e) => setPhase({ k: "signin", error: String((e as Error).message) }))}>
+            <LogIn size={16} aria-hidden /> Đăng nhập bằng Google
+          </Button>
+          {phase.error && <p className="mt-2 text-sm text-bad">{phase.error}</p>}
+        </Card>
+      </Centered>
+    );
+  if (phase.k === "denied")
+    return (
+      <Centered>
+        <Card className="w-full max-w-sm text-center">
+          <ShieldCheck size={28} className="mx-auto text-bad" aria-hidden />
+          <h1 className="mt-2 font-semibold">Không có quyền truy cập</h1>
+          <p className="mt-1 text-sm text-muted">{phase.email} không phải chủ sở hữu ứng dụng này.</p>
+          <Button className="mt-4" onClick={signOut}>Đăng xuất</Button>
+        </Card>
+      </Centered>
+    );
+
+  return (
+    <QueryClientProvider client={queryClient}>
+      <BrowserRouter>
+        <Shell user={phase.user} onSignOut={phase.demo ? exitDemo : signOut}>
+          <Routes>
+            <Route path="/" element={<GlancePage />} />
+            <Route path="/dashboard" element={<DashboardPage />} />
+            <Route path="/tin-giao-duc" element={<NewsPage />} />
+            <Route path="/chinh-sach" element={<PolicyPage />} />
+            <Route path="/dong-nai" element={<DongNaiPage />} />
+            <Route path="/ma-tran" element={<MatrixPage />} />
+            <Route path="/thay-doi" element={<ChangesPage />} />
+            <Route path="/cong-van-dnu" element={<DnuDocsPage />} />
+            <Route path="/dai-hoc" element={<UniversitiesPage />} />
+            <Route path="/doi-sanh" element={<BenchmarkPage />} />
+            <Route path="/tro-ly" element={<AssistantPage />} />
+            <Route path="/viec-can-lam" element={<TasksPage />} />
+            <Route path="/da-luu" element={<SavedPage />} />
+            <Route path="/thong-bao" element={<NotificationsPage />} />
+            <Route path="/kho-luu-tru" element={<ArchivePage />} />
+            <Route path="/nguon" element={<SourcesPage />} />
+            <Route path="/suc-khoe-nguon" element={<SourceHealthPage />} />
+            <Route path="/nhat-ky" element={<LogsPage />} />
+            <Route path="/ai-han-muc" element={<AiQuotaPage />} />
+            <Route path="/cai-dat" element={<SettingsPage />} />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Shell>
+      </BrowserRouter>
+    </QueryClientProvider>
+  );
+}
+
+function Centered({ children }: { children: React.ReactNode }) {
+  return <div className="grid min-h-dvh place-items-center p-4">{children}</div>;
+}
+
+function SetupScreen({ onDemo }: { onDemo: () => void }) {
+  return (
+    <Centered>
+      <Card className="w-full max-w-xl">
+        <h1 className="text-xl font-semibold text-navy">EduIntel chưa được cấu hình</h1>
+        <p className="mt-1 text-sm text-muted">Bản build này không có cấu hình Firebase / Worker, nên không có dữ liệu thật. Danh sách việc cần làm:</p>
+        <ol className="mt-3 list-decimal pl-5 text-sm">
+          <li>Tạo dự án Firebase (Spark), bật Google sign-in, lấy UID chủ sở hữu.</li>
+          <li>Tạo service account chỉ có quyền Firestore (roles/datastore.user).</li>
+          <li>Deploy Worker (wrangler), đặt secrets; cập nhật OWNER_UID, ALLOWED_ORIGIN.</li>
+          <li>Đặt VITE_FIREBASE_* và VITE_API_BASE rồi build lại trang (Cloudflare Pages).</li>
+          <li>Tuỳ chọn: GEMINI_API_KEY (dự án không bật thanh toán), OAuth client cho Google Drive.</li>
+        </ol>
+        <p className="mt-2 text-xs text-muted">Chi tiết: README.md và docs/DEPLOY.md.</p>
+        <div className="mt-4 rounded-lg border border-warn/40 bg-warn-bg p-3 text-sm text-warn">
+          Chế độ DEMO chạy hoàn toàn trên trình duyệt với dữ liệu mẫu thu thập thật ngày 29/11/2026 (Công báo, Tuổi Trẻ, Thanh Niên). Không đồng bộ, không lưu, AI tắt.
+        </div>
+        <Button variant="primary" className="mt-3" onClick={onDemo}><PlayCircle size={16} aria-hidden /> Mở chế độ DEMO</Button>
+      </Card>
+    </Centered>
+  );
+}
