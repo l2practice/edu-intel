@@ -42,6 +42,8 @@ export const Source = z.object({
   relevanceFilter: z.boolean().default(true),
   /** Who fetches it: the Worker cron, or the optional Python collector (CPU-heavy/slow hosts). */
   runner: z.enum(["worker", "collector"]).default("worker"),
+  /** Topics every item of this source gets (e.g. an admissions section → "adm"). */
+  defaultTopics: z.array(z.string().max(40)).max(10).default([]),
   /** html_list adapter config: article link regex + optional item-card marker. */
   listConfig: z.object({ linkPattern: z.string().min(1).max(300), itemMarker: z.string().max(200).nullable().optional() }).nullable().default(null),
   notes: z.string().max(1000).nullable().default(null),
@@ -141,6 +143,8 @@ export const Item = z.object({
   lastCheckedAt: nInstant,
   lastChangedAt: nInstant,
   aiAnalyzedAt: nInstant,
+  /** When we tried to read the publication date from the article page (html_list sources). */
+  dateProbedAt: nInstant.optional(),
   legal: z
     .object({
       identity: LegalIdentity,

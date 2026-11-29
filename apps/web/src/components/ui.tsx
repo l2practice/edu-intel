@@ -202,7 +202,7 @@ export function SyncLine({ scope, loadedAt }: { scope?: string; loadedAt?: strin
     <div className="flex items-center gap-1.5 text-xs text-muted" aria-live="polite">
       <span className={cx("h-2 w-2 shrink-0 rounded-full", dot, state === "syncing" && "animate-pulse")} aria-hidden />
       <span title={tip} className="tabular cursor-help">
-        Updated {short}
+        Cập nhật: {short}
         {problem && <span className={cx("ml-1", STATE_TONE[state] === "bad" ? "text-bad" : "text-warn")}>· {problem}</span>}
         <span className="sr-only">. {tip}</span>
       </span>
@@ -211,11 +211,11 @@ export function SyncLine({ scope, loadedAt }: { scope?: string; loadedAt?: strin
           type="button"
           onClick={() => refresh.mutate()}
           disabled={!online || refresh.isPending || Date.now() < cooldownUntil || mode === "demo"}
-          className="grid h-7 w-7 place-items-center rounded hover:bg-bg disabled:opacity-40"
+          className="grid h-8 w-8 place-items-center rounded-lg border border-line bg-card hover:bg-bg disabled:opacity-40"
           aria-label="Làm mới dữ liệu"
           title={mode === "demo" ? "Không khả dụng trong DEMO" : "Làm mới (tối đa 1 lần/phút)"}
         >
-          <RefreshCw size={12} className={refresh.isPending ? "animate-spin" : ""} aria-hidden />
+          <RefreshCw size={14} className={refresh.isPending ? "animate-spin" : ""} aria-hidden />
         </button>
       )}
       {msg && <span className="text-muted">{msg}</span>}
@@ -259,6 +259,12 @@ const SOURCE_LABEL: Record<string, string> = {
   uni_eiu: "ĐH Quốc tế Miền Đông",
   uni_bvu: "ĐH Bà Rịa – Vũng Tàu",
   uni_tgu: "ĐH Tiền Giang",
+  thanhnien_tuyensinh: "Thanh Niên · Tuyển sinh",
+  vietnamnet_giaoduc: "VietNamNet",
+  vietnamnet_tuyensinh: "VietNamNet · Tuyển sinh",
+  h24_giaoduc: "24h",
+  h24_tuyensinh: "24h · Tuyển sinh",
+  moet_tuyensinh: "Bộ GD&ĐT · Tuyển sinh",
   uni_dnu: "ĐH Đồng Nai",
   uni_dnu_nn: "ĐH Đồng Nai · Ngoại ngữ",
   uni_hcmue: "ĐHSP TP.HCM",
@@ -352,9 +358,11 @@ export function DocumentCard({ item, onOpen, selected }: { item: ItemView; onOpe
             </a>
           ))}
         {item.publishedAt ? (
-          <span title={formatVnDateTime(item.publishedAt)}>Đăng: {relativeVi(when, now)}</span>
+          <span title={formatVnDateTime(item.publishedAt)}>Đăng: {formatVnDateTime(item.publishedAt, { suffix: false }).slice(0, 10)} · {relativeVi(when, now)}</span>
+        ) : item.kind === "legal" ? (
+          <span title={formatVnDateTime(item.collectedAt)}>Ghi nhận: {formatVnDateTime(item.collectedAt, { suffix: false }).slice(0, 10)}</span>
         ) : (
-          <span title={formatVnDateTime(item.collectedAt)}>Thu thập: {relativeVi(item.collectedAt, now)}</span>
+          <span title={`Thu thập lúc ${formatVnDateTime(item.collectedAt)}`}>Ngày đăng: chưa rõ</span>
         )}
       </div>
     </article>

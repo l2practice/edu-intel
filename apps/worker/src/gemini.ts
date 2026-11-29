@@ -25,7 +25,9 @@ import {
   sha256Hex,
   validateCitations,
   DOC_SYSTEM_INSTRUCTION,
-  DocExtractionOutput,
+  coerceAnalyses,
+  coerceDocExtraction,
+  modelFailureReason,
   docExtractionSchema,
   isDateOnly,
   type PrivateDocument,
@@ -249,7 +251,7 @@ export async function analyzeItems(store: DocStore, env: Env, items: Item[], opt
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
           contents: [{ role: "user", parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: "application/json", responseSchema: geminiResponseSchema(), temperature: 0.2, maxOutputTokens: 4096 },
+          generationConfig: { responseMimeType: "application/json", responseSchema: geminiResponseSchema(), temperature: 0.2, maxOutputTokens: 8192 },
         }),
       });
       if (r.status === 429) {
@@ -268,12 +270,12 @@ export async function analyzeItems(store: DocStore, env: Env, items: Item[], opt
         lastErr = `HTTP ${r.status}`;
         break;
       }
-      const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[]; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number } };
+      const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[]; promptFeedback?: { blockReason?: string }; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number } };
       if (j.usageMetadata?.candidatesTokenCount) await recordUsage(store, policy, opts.now, { estOutputTokens: j.usageMetadata.candidatesTokenCount });
-      const text = j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? "";
-      const parsed = BatchOutput.safeParse(parseModelJson(text));
-      if (parsed.success) output = parsed.data;
-      else lastErr = "malformed model output";
+      const text = j.candidates?.[0]?.content?.parts?.filter((p) => !(p as { thought?: boolean }).thought).map((p) => p.text ?? "").join("") ?? "";
+      const analyses = coerceAnalyses(parseModelJson(text), batch.length === 1 ? batch[0]!.itemId : undefined);
+      if (analyses.length) output = { analyses };
+      else lastErr = `malformed model output: ${modelFailureReason(j)}`;
     }
     if (!output) {
       for (const d of batch) report.failed.push({ itemId: d.itemId, reason: lastErr });
@@ -286,7 +288,7 @@ export async function analyzeItems(store: DocStore, env: Env, items: Item[], opt
         report.failed.push({ itemId: d.itemId, reason: "missing in output" });
         continue;
       }
-      const { analysis, droppedClaims, droppedDates, empty } = validateCitations(AnalysisOutput.parse(raw), [d]);
+      const { analysis, droppedClaims, droppedDates, empty } = validateCitations(raw, [d]);
       if (empty) {
         report.failed.push({ itemId: d.itemId, reason: "no verifiable claims" });
         continue;
@@ -380,7 +382,7 @@ Mỗi ý phải có evidence với sourceId="${item.id}", quote là câu trích 
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] },
       contents: [{ role: "user", parts: [{ inlineData: { mimeType: "application/pdf", data: toBase64(pdf) } }, { text: prompt }] }],
-      generationConfig: { responseMimeType: "application/json", responseSchema: geminiResponseSchema(), temperature: 0.2, maxOutputTokens: 4096 },
+      generationConfig: { responseMimeType: "application/json", responseSchema: geminiResponseSchema(), temperature: 0.2, maxOutputTokens: 8192 },
     }),
   });
   if (r.status === 429) {
@@ -389,11 +391,11 @@ Mỗi ý phải có evidence với sourceId="${item.id}", quote là câu trích 
     return { ok: false, message: `Gemini trả 429 — tạm dừng tới ${until}` };
   }
   if (!r.ok) return { ok: false, message: `Gemini lỗi HTTP ${r.status}` };
-  const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[]; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number } };
+  const j = (await r.json()) as { candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[]; promptFeedback?: { blockReason?: string }; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number } };
   if (j.usageMetadata?.candidatesTokenCount) await recordUsage(store, policy, opts.now, { estOutputTokens: j.usageMetadata.candidatesTokenCount });
-  const parsed = BatchOutput.safeParse(parseModelJson(j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? ""));
-  const raw = parsed.success ? parsed.data.analyses.find((a) => a.itemId === item.id) : undefined;
-  if (!raw) return { ok: false, message: "Kết quả AI sai định dạng" };
+  const all = coerceAnalyses(parseModelJson(j.candidates?.[0]?.content?.parts?.filter((p) => !p.thought).map((p) => p.text ?? "").join("") ?? ""), item.id);
+  const raw = all.find((a) => a.itemId === item.id) ?? all[0];
+  if (!raw) return { ok: false, message: `Kết quả AI không dùng được: ${modelFailureReason(j)}` };
   // Keep only claims that cite this document; dates must appear inside their own quote.
   const own = (e: { sourceId: string }) => e.sourceId === item.id;
   const summary = raw.summary.filter((c) => c.evidence.every(own));
@@ -446,7 +448,7 @@ export async function extractDocument(store: DocStore, env: Env, d: PrivateDocum
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: DOC_SYSTEM_INSTRUCTION }] },
       contents: [{ role: "user", parts: [{ inlineData: { mimeType: d.mimeType, data: toBase64(bytes) } }, { text: `Trích xuất thông tin công văn trong tệp "${d.fileName.replace(/["<>]/g, "")}". Trả JSON theo schema.` }] }],
-      generationConfig: { responseMimeType: "application/json", responseSchema: docExtractionSchema(), temperature: 0.1, maxOutputTokens: 2048 },
+      generationConfig: { responseMimeType: "application/json", responseSchema: docExtractionSchema(), temperature: 0.1, maxOutputTokens: 8192 },
     }),
   });
   if (r.status === 429) {
@@ -455,11 +457,10 @@ export async function extractDocument(store: DocStore, env: Env, d: PrivateDocum
     return { ok: false, message: `Gemini trả 429 — tạm dừng tới ${until}` };
   }
   if (!r.ok) return { ok: false, message: `Gemini lỗi HTTP ${r.status}` };
-  const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[]; usageMetadata?: { candidatesTokenCount?: number } };
+  const j = (await r.json()) as { candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[]; promptFeedback?: { blockReason?: string }; usageMetadata?: { candidatesTokenCount?: number } };
   if (j.usageMetadata?.candidatesTokenCount) await recordUsage(store, policy, opts.now, { estOutputTokens: j.usageMetadata.candidatesTokenCount });
-  const parsed = DocExtractionOutput.safeParse(parseModelJson(j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? ""));
-  if (!parsed.success) return { ok: false, message: "Kết quả AI sai định dạng" };
-  const o = parsed.data;
+  const o = coerceDocExtraction(parseModelJson(j.candidates?.[0]?.content?.parts?.filter((p) => !p.thought).map((p) => p.text ?? "").join("") ?? ""));
+  if (!o) return { ok: false, message: `Kết quả AI không dùng được: ${modelFailureReason(j)}` };
   const dateOk = (x: string | null | undefined) => (x && isDateOnly(x) ? x : null);
   // A deadline must be a real date that appears in its own quote (when a quote is given).
   const deadlines = o.deadlines

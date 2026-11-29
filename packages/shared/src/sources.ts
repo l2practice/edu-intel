@@ -8,8 +8,8 @@ import type { Source } from "./schemas";
  */
 const robots = { checkedAt: null, allowed: null, note: null };
 
-type Seed = Omit<Source, "v" | "verification" | "robotsCheck" | "notes" | "relevanceFilter" | "programs" | "enabled" | "runner" | "listConfig"> &
-  Partial<Pick<Source, "notes" | "relevanceFilter" | "programs" | "robotsCheck" | "enabled" | "runner" | "listConfig">>;
+type Seed = Omit<Source, "v" | "verification" | "robotsCheck" | "notes" | "relevanceFilter" | "programs" | "enabled" | "runner" | "listConfig" | "defaultTopics"> &
+  Partial<Pick<Source, "notes" | "relevanceFilter" | "programs" | "robotsCheck" | "enabled" | "runner" | "listConfig" | "defaultTopics">>;
 
 const seed = (s: Seed): Source => ({
   v: 1,
@@ -21,6 +21,7 @@ const seed = (s: Seed): Source => ({
   enabled: true,
   runner: "worker",
   listConfig: null,
+  defaultTopics: [],
   ...s,
 });
 
@@ -78,6 +79,12 @@ export const SEED_SOURCES: Source[] = [
   // ── Press RSS ──
   seed({ id: "tuoitre_giaoduc", name: "Tuổi Trẻ — Giáo dục (RSS)", url: "https://tuoitre.vn/rss/giao-duc.rss", homepage: "https://tuoitre.vn/", trustTier: "press", type: "news", region: "national", adapter: "rss", cadenceMinutes: 60, allowedHosts: ["tuoitre.vn"], notes: "pubDate dạng 11/29/2026 8:30:00 AM, giờ VN không kèm múi giờ." }),
   seed({ id: "thanhnien_giaoduc", name: "Thanh Niên — Giáo dục (RSS)", url: "https://thanhnien.vn/rss/giao-duc.rss", homepage: "https://thanhnien.vn/", trustTier: "press", type: "news", region: "national", adapter: "rss", cadenceMinutes: 60, allowedHosts: ["thanhnien.vn"], notes: "Tiêu đề mã hoá entity hai lần; năm 2 chữ số." }),
+  seed({ defaultTopics: ["adm"], id: "thanhnien_tuyensinh", name: "Thanh Niên — Tuyển sinh (RSS)", url: "https://thanhnien.vn/rss/giao-duc/tuyen-sinh.rss", homepage: "https://thanhnien.vn/", trustTier: "press", type: "news", region: "national", adapter: "rss", cadenceMinutes: 120, allowedHosts: ["thanhnien.vn"], notes: "50 mục (29/11/2026). Dùng cho tab Tuyển sinh." }),
+  seed({ id: "vietnamnet_giaoduc", name: "VietNamNet — Giáo dục (RSS)", url: "https://vietnamnet.vn/rss/giao-duc.rss", homepage: "https://vietnamnet.vn/giao-duc", trustTier: "press", type: "news", region: "national", adapter: "rss", cadenceMinutes: 60, allowedHosts: ["vietnamnet.vn"], notes: "Theo yêu cầu của chủ sở hữu (29/11/2026)." }),
+  seed({ defaultTopics: ["adm"], id: "vietnamnet_tuyensinh", name: "VietNamNet — Tuyển sinh", url: "https://vietnamnet.vn/giao-duc/tuyen-sinh", homepage: "https://vietnamnet.vn/giao-duc/tuyen-sinh", trustTier: "press", type: "news", region: "national", adapter: "html_list", listConfig: { linkPattern: "^/[a-z0-9-]+-\\d{6,}\\.html$", itemMarker: null }, cadenceMinutes: 120, allowedHosts: ["vietnamnet.vn"], relevanceFilter: false, notes: "Trang chuyên mục (không có RSS riêng)." }),
+  seed({ id: "h24_giaoduc", name: "24h — Giáo dục (RSS)", url: "https://cdn.24h.com.vn/upload/rss/giaoduc.rss", homepage: "https://www.24h.com.vn/", trustTier: "press", type: "news", region: "national", adapter: "rss", cadenceMinutes: 120, allowedHosts: ["24h.com.vn"], notes: "RSS trên cdn.24h.com.vn (www trả 403)." }),
+  seed({ defaultTopics: ["adm"], id: "h24_tuyensinh", name: "24h — Tuyển sinh ĐH, CĐ", url: "https://www.24h.com.vn/tuyen-sinh-dh-cd-c365.html", homepage: "https://www.24h.com.vn/", trustTier: "press", type: "news", region: "national", adapter: "html_list", listConfig: { linkPattern: "^https://www\\.24h\\.com\\.vn/(giao-duc|tin-tuc-giao-duc)/[a-z0-9-]+-c\\d+a\\d+\\.html$", itemMarker: null }, cadenceMinutes: 180, allowedHosts: ["24h.com.vn"], relevanceFilter: true, notes: "Trang chuyên mục; có lẫn tin quảng cáo nên giữ bộ lọc liên quan." }),
+  seed({ defaultTopics: ["adm"], id: "moet_tuyensinh", name: "Bộ GD&ĐT — Cổng tuyển sinh", url: "https://tuyensinh.moet.gov.vn/ts/", homepage: "https://tuyensinh.moet.gov.vn/ts/", trustTier: "official_gov", type: "ministry", region: "national", adapter: "html_list", listConfig: { linkPattern: "^/ts/(van-ban|tin-tuc)/[^?#]+", itemMarker: null }, cadenceMinutes: 360, allowedHosts: ["tuyensinh.moet.gov.vn"], relevanceFilter: false, notes: "Văn bản + tin tức tuyển sinh chính thức." }),
   seed({ id: "gdtd_home", name: "Giáo dục & Thời đại (RSS trang chủ)", url: "https://giaoducthoidai.vn/rss/home.rss", homepage: "https://giaoducthoidai.vn/", trustTier: "press", type: "news", region: "national", adapter: "rss", cadenceMinutes: 60, allowedHosts: ["giaoducthoidai.vn"], notes: "Luôn gzip; feed trang chủ — cần tìm feed chuyên mục." }),
   seed({ id: "vnexpress_giaoduc", name: "VnExpress — Giáo dục (RSS)", url: "https://vnexpress.net/rss/giao-duc.rss", homepage: "https://vnexpress.net/", trustTier: "press", type: "news", region: "national", adapter: "rss", cadenceMinutes: 60, allowedHosts: ["vnexpress.net"], enabled: false, notes: "HTTP 404 với User-Agent của bot (29/11/2026). Tắt cho tới khi chủ sở hữu xác minh URL/điều khoản." }),
   // ── Universities ──

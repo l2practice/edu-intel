@@ -1,6 +1,6 @@
 import {
   Activity, Archive, BarChart3, Bell, Bookmark, Bot, Building2, CalendarRange, CheckSquare, ChevronsLeft, FileDiff, FileText, Gauge,
-  GitCompare, Landmark, LayoutDashboard, LogOut, MapPin, Menu, Newspaper, ScrollText, Search, Settings, Sparkles, Sun, X,
+  GitCompare, GraduationCap, Landmark, LayoutDashboard, LogOut, MapPin, Menu, Newspaper, ScrollText, Search, Settings, Sparkles, Sun, X,
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
@@ -33,6 +33,15 @@ export const NAV: NavSection[] = [
       { to: "/chinh-sach", label: "Chính sách quốc gia" },
       { to: "/dong-nai", label: "Đồng Nai" },
       { to: "/thay-doi", label: "Thay đổi văn bản" },
+    ],
+  },
+  {
+    label: "Tuyển sinh", icon: I(GraduationCap), to: "/tuyen-sinh/anh",
+    children: [
+      { to: "/tuyen-sinh/anh", label: "SP Anh & Ngôn ngữ Anh" },
+      { to: "/tuyen-sinh/cu-nhan", label: "Cử nhân" },
+      { to: "/tuyen-sinh/thac-si", label: "Thạc sĩ" },
+      { to: "/tuyen-sinh/tien-si", label: "Tiến sĩ" },
     ],
   },
   { label: "Ma trận hiệu lực", icon: I(CalendarRange), to: "/ma-tran" },

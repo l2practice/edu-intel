@@ -21,7 +21,7 @@ const queue = [...runnable];
 await Promise.all(
   Array.from({ length: 4 }, async () => {
     for (let s = queue.shift(); s; s = queue.shift()) {
-      const out = await processSource(store, env, s, undefined, now, "local_cli");
+      const out = await processSource(store, env, s, undefined, now, "local_cli", undefined, undefined, 80);
       console.log(`${s.id.padEnd(22)} ${out.check.outcome.padEnd(8)} seen=${out.check.itemsSeen} new=${out.check.itemsNew}${out.check.error ? ` ${out.check.error}` : ""}`);
     }
   }),

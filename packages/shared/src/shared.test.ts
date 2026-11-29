@@ -29,6 +29,8 @@ import {
   parseFeedDate,
   parseHtmlList,
   policySignal,
+  extractArticleDate,
+  tooOld,
   planReminders,
   quotaWindow,
   reminderKey,
@@ -212,6 +214,23 @@ describe("html_list adapter on live-captured university pages", () => {
   });
 });
 
+describe("article date", () => {
+  it("prefers meta tags, then the first date after the title (not the header's today)", () => {
+    expect(extractArticleDate('<meta property="article:published_time" content="2026-11-18T08:00:00+07:00">', "x")).toBe("2026-11-18T01:00:00.000Z");
+    const page = `<header>Chủ nhật, 29/11/2026</header><nav>Kỷ niệm 44 năm Ngày Nhà giáo Việt Nam</nav><main><h1>Kỷ niệm 44 năm Ngày Nhà giáo Việt Nam (20/11/1982 – 20/11/2026): Giữ trọn đạo lý</h1><span>18-11-2026</span><p>Nội dung…</p></main>`;
+    // The title contains 20/11/1982 — the date right after the title text window is still chosen correctly.
+    const d = extractArticleDate(page, "Kỷ niệm 44 năm Ngày Nhà giáo Việt Nam (20/11/1982 – 20/11/2026): Giữ trọn đạo lý");
+    expect(d).toBe("2026-11-17T17:00:00.000Z"); // 18-11-2026 00:00 VN — not 1982, not today
+    expect(extractArticleDate("<p>không có ngày</p>", "Một tiêu đề đủ dài cho kiểm thử")).toBeNull();
+  });
+  it("tooOld hides items older than a year", () => {
+    const now = new Date("2026-11-29T00:00:00Z");
+    expect(tooOld("2025-11-01T00:00:00Z", now)).toBe(true);
+    expect(tooOld("2026-01-01T00:00:00Z", now)).toBe(false);
+    expect(tooOld(null, now)).toBe(false);
+  });
+});
+
 describe("policy signal", () => {
   it("ranks news that cites legal instruments", () => {
     const a = policySignal("Bộ GD&ĐT ban hành Thông tư 08/2026/TT-BGDĐT về chuẩn đầu ra ngoại ngữ");
@@ -219,6 +238,21 @@ describe("policy signal", () => {
     expect(a.score).toBeGreaterThan(5);
     expect(policySignal("Thu hồi Công văn số 6100/SGDĐT-KHTC ngày 12/10/2026").refs).toEqual(["6100/SGDĐT-KHTC"]);
     expect(policySignal("Sinh viên đoạt giải hùng biện tiếng Anh").score).toBe(0);
+    // Another ministry's decision ranks lower than an education instrument.
+    expect(policySignal("Quyết định 806/QĐ-BNNMT").score).toBeLessThan(policySignal("Quyết định 806/QĐ-BGDĐT").score);
+  });
+  it("a legal instrument alone does not make a story about education", () => {
+    const t = "Đào tạo lại và đào tạo nâng cao cải thiện sinh kế bền vững cho người nghèo nông thôn";
+    const e = "Nghiên cứu thực trạng nghèo đa chiều dựa trên Quyết định số 806/QĐ-BNNMT năm 2026";
+    expect(scoreRelevance(t, e).score).toBe(0);
+  });
+  it("classifies admissions news by level and English programmes", () => {
+    const f = (x: string) => scoreRelevance(x).topics.filter((t) => t.startsWith("adm"));
+    expect(f("Trường ĐH Sư phạm TP.HCM công bố điểm chuẩn ngành Sư phạm tiếng Anh")).toEqual(["adm", "adm_bachelor", "adm_english"]);
+    expect(f("Thông báo tuyển sinh trình độ thạc sĩ năm 2027")).toEqual(["adm", "adm_master"]);
+    expect(f("HUTECH tuyển sinh đào tạo trình độ Tiến sĩ đợt 2")).toEqual(["adm", "adm_doctor"]);
+    expect(f("Xét tuyển đại học chính quy ngành Ngôn ngữ Anh 2027")).toEqual(["adm", "adm_bachelor", "adm_english"]);
+    expect(f("Hội diễn văn nghệ chào mừng 20/11")).toEqual([]);
   });
 });
 

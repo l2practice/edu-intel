@@ -31,7 +31,7 @@ test("demo is explicitly labelled and Glance shows real captured data", async ({
   await enterDemo(page);
   await expect(page.getByText(/DEMO · dữ liệu mẫu|CHẾ ĐỘ DEMO/).locator("visible=true").first()).toBeVisible();
   // One-line sync indicator; full details live in its tooltip.
-  await expect(page.getByText(/^Updated 29\/11\/2026 /).first()).toBeVisible();
+  await expect(page.getByText(/^Cập nhật: 29\/11\/2026 /).first()).toBeVisible();
   await page.evaluate(() => { history.pushState({}, "", "/chinh-sach"); dispatchEvent(new PopStateEvent("popstate")); });
   await expect(page.getByText("Công báo · Bộ GD&ĐT").first()).toBeVisible();
   await noHorizontalOverflow(page);
@@ -42,7 +42,7 @@ test("every page renders a title and sync metadata without horizontal overflow",
   for (const [path, title] of ROUTES) {
     await page.evaluate((p) => { history.pushState({}, "", p); dispatchEvent(new PopStateEvent("popstate")); }, path);
     await expect(page.getByRole("heading", { level: 1, name: title }), path).toBeVisible();
-    await expect(page.getByText(/^Updated /).first(), `${path} sync line`).toBeVisible();
+    await expect(page.getByText(/^Cập nhật: /).first(), `${path} sync line`).toBeVisible();
     await noHorizontalOverflow(page);
   }
 });
@@ -153,4 +153,22 @@ test("dashboard lives under Hệ thống; demo shows many universities", async (
   await expect(page.getByRole("navigation", { name: "Hệ thống" }).getByRole("link", { name: "Dashboard" })).toBeVisible();
   await page.evaluate(() => { history.pushState({}, "", "/dai-hoc"); dispatchEvent(new PopStateEvent("popstate")); });
   for (const n of ["HUTECH", "ĐH Cần Thơ", "ĐH Sài Gòn"]) await expect(page.getByText(n, { exact: true }).first()).toBeVisible();
+});
+
+test("Tuyển sinh section has 4 sub-tabs with admissions news", async ({ page }) => {
+  await enterDemo(page);
+  await page.evaluate(() => { history.pushState({}, "", "/tuyen-sinh/cu-nhan"); dispatchEvent(new PopStateEvent("popstate")); });
+  const tabs = page.getByRole("navigation", { name: "Tuyển sinh" });
+  for (const t of ["SP Anh & Ngôn ngữ Anh", "Cử nhân", "Thạc sĩ", "Tiến sĩ"]) await expect(tabs.getByRole("link", { name: t })).toBeVisible();
+  await expect.poll(() => page.locator("article").count()).toBeGreaterThan(10);
+  await tabs.getByRole("link", { name: "Thạc sĩ" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Tuyển sinh thạc sĩ" })).toBeVisible();
+});
+
+test("Glance: icon stats, AI briefing card, region cards and timeline", async ({ page }) => {
+  await enterDemo(page);
+  await expect(page.getByText("Mới từ lần xem trước").first()).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Bản tin AI" })).toBeVisible();
+  for (const t of ["Quốc gia", "Đồng Nai", "Đại học / DNU"]) await expect(page.getByRole("region", { name: t })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Mốc hiệu lực & hạn sắp tới" })).toBeVisible();
 });

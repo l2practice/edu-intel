@@ -189,8 +189,8 @@ export function ItemDetail({ id, onClose }: { id: string; onClose: () => void })
             <section className="mt-4" aria-labelledby="sec-meta">
               <h3 id="sec-meta" className="mb-1 text-sm font-semibold">Thời điểm</h3>
               <dl>
-                <Row k="Đăng (theo nguồn)" v={it.publishedAt ? formatVnDateTime(it.publishedAt) : null} />
-                <Row k="Thu thập" v={formatVnDateTime(it.collectedAt)} />
+                <Row k="Ngày đăng (theo nguồn)" v={it.publishedAt ? formatVnDateTime(it.publishedAt) : null} />
+                <Row k="EduIntel thu thập lúc" v={formatVnDateTime(it.collectedAt)} />
                 <Row k="Kiểm tra gần nhất" v={it.lastCheckedAt ? formatVnDateTime(it.lastCheckedAt) : null} />
                 <Row k="Thay đổi gần nhất" v={it.lastChangedAt ? formatVnDateTime(it.lastChangedAt) : null} />
                 <Row k="AI phân tích" v={it.aiAnalyzedAt ? formatVnDateTime(it.aiAnalyzedAt) : null} />

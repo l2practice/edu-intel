@@ -311,3 +311,103 @@ export const DOC_SYSTEM_INSTRUCTION = `Bạn đọc công văn/văn bản hành 
 - Chỉ trích xuất thông tin có trong tệp; không biết thì để null. Không suy đoán.
 - Ngày theo định dạng YYYY-MM-DD. Chỉ đưa vào "deadlines" các hạn ghi rõ trong văn bản (kèm quote nguyên văn chứa ngày đó) và việc phải làm trước hạn.
 - summary: 3–5 ý ngắn bằng tiếng Việt: văn bản yêu cầu gì, ai thực hiện, sản phẩm nộp.`;
+
+// ───────────────────────── Lenient normalisation of model output ─────────────────────────
+
+const str = (v: unknown, max: number): string | null => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : v && typeof v === "object" ? [v] : []);
+const date = (v: unknown): string | null => {
+  const s = str(v, 10);
+  return s && isDateOnly(s) ? s : null;
+};
+
+function coerceEvidence(v: unknown, fallbackSourceId: string) {
+  const e = (v ?? {}) as Record<string, unknown>;
+  const quote = str(e.quote, 600);
+  if (!quote || quote.length < 4) return null;
+  return { sourceId: str(e.sourceId, 80) ?? fallbackSourceId, quote, locator: str(e.locator, 120) };
+}
+
+function coerceClaim(v: unknown, sid: string) {
+  if (typeof v === "string") return null; // a claim without evidence is not kept
+  const c = (v ?? {}) as Record<string, unknown>;
+  const text = str(c.text, 600);
+  const evidence = arr(c.evidence).map((e) => coerceEvidence(e, sid)).filter(Boolean).slice(0, 3);
+  return text && evidence.length ? { text, evidence } : null;
+}
+
+/**
+ * Accept what models actually return — {analyses:[…]}, a bare array or a single object; extra
+ * items; over-long strings; empty dates — and normalise it into the strict schema by clipping and
+ * dropping invalid parts instead of rejecting the whole answer. Citation checks still apply after.
+ */
+export function coerceAnalyses(raw: unknown, defaultItemId?: string): AnalysisOutput[] {
+  const root = raw as Record<string, unknown> | unknown[] | null;
+  const list = Array.isArray(root) ? root : root && Array.isArray((root as Record<string, unknown>).analyses) ? ((root as Record<string, unknown>).analyses as unknown[]) : root ? [root] : [];
+  const out: AnalysisOutput[] = [];
+  for (const x of list) {
+    const a = (x ?? {}) as Record<string, unknown>;
+    const itemId = str(a.itemId, 80) ?? defaultItemId;
+    if (!itemId) continue;
+    const rel = (a.relevance ?? {}) as Record<string, unknown>;
+    const level = ["high", "medium", "low", "none"].includes(String(rel.level)) ? (rel.level as "high") : "medium";
+    const parsed = AnalysisOutput.safeParse({
+      itemId,
+      summary: arr(a.summary).map((c) => coerceClaim(c, itemId)).filter(Boolean).slice(0, 5),
+      changes: arr(a.changes).map((c) => coerceClaim(c, itemId)).filter(Boolean).slice(0, 5),
+      relevance: { level, reason: str(rel.reason, 400) ?? "" },
+      affectedAudience: arr(a.affectedAudience).map((s) => str(s, 100)).filter(Boolean).slice(0, 6),
+      proposedActions: arr(a.proposedActions)
+        .map((p) => (typeof p === "string" ? { title: str(p, 200) } : { title: str((p as Record<string, unknown>)?.title, 200), dueDate: date((p as Record<string, unknown>)?.dueDate) }))
+        .filter((p) => p.title)
+        .slice(0, 5),
+      timeline: arr(a.timeline)
+        .map((t) => {
+          const o = (t ?? {}) as Record<string, unknown>;
+          const ev = coerceEvidence(o.evidence, itemId);
+          const kinds = ["effective", "provision_effective", "transitional_deadline", "report_deadline", "expiry", "deadline"];
+          const d = date(o.date);
+          return ev && d && kinds.includes(String(o.kind)) ? { kind: o.kind, date: d, provision: str(o.provision, 120), evidence: ev } : null;
+        })
+        .filter(Boolean)
+        .slice(0, 10),
+      insufficientEvidence: a.insufficientEvidence === true,
+    });
+    if (parsed.success && parsed.data.summary.length) out.push(parsed.data);
+  }
+  return out;
+}
+
+export function coerceDocExtraction(raw: unknown): DocExtractionOutput | null {
+  const o = (raw ?? {}) as Record<string, unknown>;
+  if (typeof o !== "object") return null;
+  const r = DocExtractionOutput.safeParse({
+    number: str(o.number, 100),
+    issuer: str(o.issuer, 200),
+    signatory: str(o.signatory, 200),
+    issuedDate: date(o.issuedDate),
+    subject: str(o.subject, 500),
+    summary: arr(o.summary).map((s) => (typeof s === "string" ? s.slice(0, 500) : null)).filter(Boolean).slice(0, 6),
+    deadlines: arr(o.deadlines)
+      .map((d) => {
+        const x = (d ?? {}) as Record<string, unknown>;
+        const dt = date(x.date);
+        const task = str(x.task, 300);
+        return dt && task ? { date: dt, task, quote: str(x.quote, 400) } : null;
+      })
+      .filter(Boolean)
+      .slice(0, 10),
+    recipients: arr(o.recipients).map((s) => str(s, 200)).filter(Boolean).slice(0, 15),
+  });
+  return r.success ? r.data : null;
+}
+
+/** Explain why a model reply could not be used (shown to the owner). */
+export function modelFailureReason(j: { candidates?: { finishReason?: string; content?: { parts?: { text?: string }[] } }[]; promptFeedback?: { blockReason?: string } }): string {
+  if (j.promptFeedback?.blockReason) return `bị chặn (${j.promptFeedback.blockReason})`;
+  const c = j.candidates?.[0];
+  if (!c) return "không có câu trả lời";
+  if (c.finishReason === "MAX_TOKENS") return "câu trả lời bị cắt vì quá dài (MAX_TOKENS)";
+  if (c.finishReason && c.finishReason !== "STOP") return `kết thúc bất thường (${c.finishReason})`;
+  return "JSON không đúng cấu trúc";
+}

@@ -90,9 +90,10 @@ export function nextVerification(s: Source, st: SourceState, outcome: { ok: bool
   return s.verification;
 }
 
-export async function processSource(store: DocStore, env: Env, source: Source, state: SourceState | undefined, now: Date, runner: "worker_cron" | "worker_manual" | "python_collector" | "local_cli", body?: string, fetchImpl?: typeof fetch) {
+export async function processSource(store: DocStore, env: Env, source: Source, state: SourceState | undefined, now: Date, runner: "worker_cron" | "worker_manual" | "python_collector" | "local_cli", body?: string, fetchImpl?: typeof fetch, dateProbeLimit?: number) {
   const prefs = await loadPrefs(store, env.OWNER_UID);
-  const out = await runSource(store, source, state ?? emptyState(source.id), { now, runner, rule: ruleFromPrefs(env.OWNER_UID, prefs), body, fetchImpl });
+  // Pre-fetched bodies (collector, tests) skip date probing unless asked: it needs the network.
+  const out = await runSource(store, source, state ?? emptyState(source.id), { now, runner, rule: ruleFromPrefs(env.OWNER_UID, prefs), body, fetchImpl, dateProbeLimit: dateProbeLimit ?? (body !== undefined ? 0 : 2) });
   const verification = nextVerification(source, out.state, { ok: out.check.outcome === "ok" || out.check.outcome === "partial" || out.check.outcome === "not_modified", itemsSeen: out.check.itemsSeen || (out.check.outcome === "not_modified" ? 1 : 0), httpStatus: out.check.httpStatus });
   const ops: WriteOp[] = [
     { type: "set", col: COL.sourceState, id: source.id, data: { ...out.state, lease: null } as unknown as Record<string, unknown> },

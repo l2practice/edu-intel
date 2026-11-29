@@ -12,6 +12,7 @@ import {
   type Item,
   keywordRank,
   policySignal,
+  tooOld,
   type LegalEvent,
   type Notification,
   parseModelJson,
@@ -148,6 +149,7 @@ route("GET", "/api/glance", async (c, _p, uid) => {
   const reads = await c.store.getMany<ReadState>(COL.readStates(uid), recent.map((i) => i.id));
   const nowMs = c.now.getTime();
   const visible = recent.filter((i) => {
+    if (i.kind !== "legal" && tooOld(i.publishedAt, c.now)) return false;
     const s = reads.get(i.id)?.snoozedUntil;
     return !s || Date.parse(s) <= nowMs;
   });
@@ -167,18 +169,37 @@ route("GET", "/api/glance", async (c, _p, uid) => {
     since,
     lastVisitAt: prefs.lastGlanceVisitAt,
     counts: { newSinceVisit: newSince.length, unread: unread.length, inWindow: visible.length, urgent: urgent.length },
-    newSinceVisit: newSince.slice(0, 30).map((i) => withRead(i, reads.get(i.id))),
-    byRegion: {
-      national: visible.filter((i) => i.region === "national").slice(0, 10).map((i) => withRead(i, reads.get(i.id))),
-      dong_nai: visible.filter((i) => i.region === "dong_nai").slice(0, 10).map((i) => withRead(i, reads.get(i.id))),
-      university: visible.filter((i) => i.kind === "university_notice").slice(0, 10).map((i) => withRead(i, reads.get(i.id))),
-    },
+    newSinceVisit: byPublished(newSince).slice(0, 30).map((i) => withRead(i, reads.get(i.id))),
+    byRegion: await regionLists(c, since),
     urgent,
     upcoming: upcomingOut.slice(0, 20),
     briefing,
     sync: (await scopeStatuses(c)).glance,
   });
 });
+
+/** Newest publication first; items with an unknown date go after dated ones. */
+function byPublished<T extends Item>(xs: T[]): T[] {
+  return [...xs].sort((a, b) => (b.publishedAt ?? "").localeCompare(a.publishedAt ?? "") || b.collectedAt.localeCompare(a.collectedAt));
+}
+
+/** Each Glance region card gets its own bounded query, so one busy feed can't crowd the others out. */
+async function regionLists(c: Ctx, since: string) {
+  const order = [{ field: "collectedAt", dir: "desc" as const }, { field: "id", dir: "desc" as const }];
+  const [nat, dn, uni] = await Promise.all([
+    c.store.query<Item>(COL.items, { where: [["region", "==", "national"]], orderBy: order, limit: 60 }),
+    c.store.query<Item>(COL.items, { where: [["region", "==", "dong_nai"]], orderBy: order, limit: 60 }),
+    c.store.query<Item>(COL.items, { where: [["kind", "==", "university_notice"]], orderBy: order, limit: 80 }),
+  ]);
+  const pick = (xs: Item[], f: (i: Item) => boolean) =>
+    byPublished(xs.filter((i) => f(i) && !tooOld(i.publishedAt, c.now) && (i.publishedAt ?? i.collectedAt) >= since)).slice(0, 10);
+  return {
+    // Quốc gia: official documents first, then education news.
+    national: [...pick(nat, (i) => i.kind === "legal"), ...pick(nat, (i) => i.kind === "news")].slice(0, 10),
+    dong_nai: pick(dn, (i) => i.kind !== "university_notice"),
+    university: pick(uni, () => true),
+  };
+}
 
 /** Never auto-marks anything read. Stores the snapshot time the client actually rendered. */
 route("POST", "/api/glance/visit", async (c, _p, uid) => {
@@ -229,7 +250,8 @@ route("GET", "/api/items", async (c, _p, uid) => {
       .filter((i) => i.kind !== "university_notice" && (seen.has(i.id) ? false : (seen.add(i.id), true)))
       .sort((a, b) => (b.collectedAt + b.id).localeCompare(a.collectedAt + a.id));
   } else {
-    const where: [string, "==", unknown][] = [];
+    const where: [string, "==" | "array-contains", unknown][] = [];
+    if (sp.get("topic")) where.push(["topics", "array-contains", sp.get("topic")]);
     const kind = sp.get("kind");
     if (kind) where.push(["kind", "==", kind]);
     const region = sp.get("region");
@@ -238,9 +260,12 @@ route("GET", "/api/items", async (c, _p, uid) => {
     rows = await c.store.query<Item>(COL.items, { where, orderBy: order, limit: sp.get("q") ? 500 : limit + 1, startAfter: sp.get("q") ? undefined : startAfter });
   }
   const q = sp.get("q");
+  // News/notices older than a year are hidden (legal documents stay: their effect may still run).
+  const fresh = rows.filter((i) => i.kind === "legal" || !tooOld(i.publishedAt, c.now));
+  const scoped = fresh;
   const page = q
-    ? keywordRank(q, rows.map((i) => ({ ...i, text: `${i.excerpt ?? ""} ${i.legal?.identity.number ?? ""}` })), limit)
-    : rows.slice(0, limit);
+    ? keywordRank(q, scoped.map((i) => ({ ...i, text: `${i.excerpt ?? ""} ${i.legal?.identity.number ?? ""}` })), limit)
+    : scoped.slice(0, limit);
   const reads = await c.store.getMany<ReadState>(COL.readStates(uid), page.map((i) => i.id));
   // Policy signal computed on read so older items benefit from rule updates.
   let out = page.map((i) => ({ ...withRead(i, reads.get(i.id)), policy: policySignal(i.title, i.excerpt) }));
@@ -571,11 +596,11 @@ route("POST", "/api/assistant", async (c) => {
   const r = await (c.fetchImpl ?? fetch)(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent`, {
     method: "POST",
     headers: { "x-goog-api-key": cfg.key, "Content-Type": "application/json" },
-    body: JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] }, contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", responseSchema: assistantResponseSchema(), temperature: 0.2, maxOutputTokens: 2048 } }),
+    body: JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] }, contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", responseSchema: assistantResponseSchema(), temperature: 0.2, maxOutputTokens: 8192 } }),
   });
   if (!r.ok) return json({ mode: "retrieval_only", reason: r.status === 429 ? "Gemini đang giới hạn tốc độ (429)" : `Gemini lỗi HTTP ${r.status}`, retrieved, answer: null });
   const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
-  const parsed = AssistantOutput.safeParse(parseModelJson(j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? ""));
+  const parsed = AssistantOutput.safeParse(parseModelJson(j.candidates?.[0]?.content?.parts?.filter((p) => !(p as { thought?: boolean }).thought).map((p) => p.text ?? "").join("") ?? ""));
   if (!parsed.success) return json({ mode: "retrieval_only", reason: "Kết quả AI sai định dạng", retrieved, answer: null });
   const v = validateAssistant(parsed.data, docs);
   return json({ mode: "ai", retrieved, answer: v.output, droppedUnverifiedClaims: v.dropped });

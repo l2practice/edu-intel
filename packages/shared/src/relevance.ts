@@ -23,6 +23,9 @@ export interface RelevanceResult {
   topics: string[];
 }
 
+/** Topics that make an item about education. Others (policy, digital, research, Đồng Nai) only boost. */
+const EDU_TOPICS = new Set(["higher_ed", "teacher_ed", "english", "curriculum", "accreditation", "lecturer_policy", "education"]);
+
 export function scoreRelevance(...texts: (string | null | undefined)[]): RelevanceResult {
   const hay = ` ${foldVi(texts.filter(Boolean).join(" ")).replace(/[^a-z0-9]+/g, " ")} `;
   let score = 0;
@@ -34,7 +37,29 @@ export function scoreRelevance(...texts: (string | null | undefined)[]): Relevan
       topics.push(t.id);
     }
   }
+  for (const a of admissionsTopics(hay)) topics.push(a);
+  // A legal instrument or "Đồng Nai" alone does not make a story about education.
+  if (!topics.some((t) => EDU_TOPICS.has(t))) score = 0;
   return { score: Math.min(1, Math.round(score * 100) / 100), topics };
+}
+
+/**
+ * Admissions classification (folded text with surrounding spaces). Topics:
+ * adm (any admissions), adm_bachelor, adm_master, adm_doctor, adm_english (English Teacher
+ * Education / English Language programmes).
+ */
+export function admissionsTopics(hay: string): string[] {
+  const has = (...terms: string[]) => terms.some((t) => hay.includes(` ${t} `));
+  if (!has("tuyen sinh", "xet tuyen", "thi tuyen", "chi tieu", "diem chuan", "diem san", "nhap hoc", "ho so du tuyen")) return [];
+  const out = ["adm"];
+  const master = has("thac si", "cao hoc", "sau dai hoc");
+  const doctor = has("tien si", "nghien cuu sinh");
+  if (master) out.push("adm_master");
+  if (doctor) out.push("adm_doctor");
+  // Admissions news is undergraduate unless it is explicitly (and only) about master/doctoral study.
+  if (!(master || doctor) || has("cu nhan", "dai hoc chinh quy", "thpt")) out.push("adm_bachelor");
+  if (has("su pham tieng anh", "ngon ngu anh", "tieng anh", "su pham anh")) out.push("adm_english");
+  return out;
 }
 
 /** Items below this are discarded when a source has relevanceFilter=true (general news feeds). */
@@ -69,6 +94,9 @@ export function policySignal(...texts: (string | null | undefined)[]): PolicySig
     }
   }
   const refs = [...new Set(raw.normalize("NFC").match(DOC_NUMBER) ?? [])].slice(0, 5);
-  score += refs.length * 4;
+  // Education-sector instruments (Bộ/Sở GD&ĐT, Chính phủ, Quốc hội, Thủ tướng, HĐND/UBND) weigh more
+  // than other ministries' decisions.
+  const EDU_ISSUER = /(GD[ĐD]T|BGD|SGD|-CP\b|QH\d*|TTg|H[ĐD]ND|UBND|[ĐD]H)/;
+  for (const r of refs) score += EDU_ISSUER.test(r) ? 4 : 1;
   return { score, refs, terms };
 }

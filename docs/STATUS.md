@@ -34,6 +34,16 @@
 - Fixed: upload chunk offset was never sent by the web client (uploads from the UI would have failed); search only scanned the first page; 15 px mobile overflow from a long badge.
 - Tests: 105 Vitest, 37 Playwright.
 
+## Added 29/11/2026 (round 5)
+- Glance redesigned after the owner's mockup (icon stats, horizontal AI briefing, urgent band, region cards with their own queries, highlighted timeline).
+- New sources: VietNamNet Giáo dục (RSS) + Tuyển sinh, 24h Giáo dục (RSS) + Tuyển sinh ĐH-CĐ, Bộ GD&ĐT cổng tuyển sinh, Thanh Niên Tuyển sinh. 38 sources live in the DEMO snapshot (533 items).
+- Tuyển sinh section: SP Anh & Ngôn ngữ Anh / Cử nhân / Thạc sĩ / Tiến sĩ (keyword classification + admissions-section sources).
+- Publication dates read from article pages for list-page sources (meta tags, else first date after the title); unknown dates shown as "Ngày đăng: chưa rõ" — never the collection time.
+- News/notices older than 1 year are not ingested or listed (legal documents exempt).
+- Relevance: a legal instrument or "Đồng Nai" alone no longer makes a story "education"; education-sector instruments rank above other ministries'.
+- AI output: lenient normalisation, 8192 output tokens (newer models think before answering), explicit failure reasons (e.g. MAX_TOKENS).
+- Thin, light scrollbars. Tests: 110 Vitest, 43 Playwright.
+
 ## Implemented but NOT verified live (needs owner credentials)
 - Firestore persistence (REST client written; tests use the in-memory store with identical semantics).
 - Firebase Auth sign-in in the browser; ID-token verification is tested with locally signed tokens.

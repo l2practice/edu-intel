@@ -290,7 +290,8 @@ describe("Gemini pipeline", () => {
     const { f, calls } = mockFetch({ "https://generativelanguage.googleapis.com/": () => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "không phải JSON" }] } }] })) });
     const r = await analyzeItems(store, on, [item], { now: NOW, uid: "owner-1", fetchImpl: f });
     expect(calls.length).toBe(2);
-    expect(r.failed[0]).toMatchObject({ itemId: "it1", reason: "malformed model output" });
+    expect(r.failed[0]).toMatchObject({ itemId: "it1" });
+    expect(r.failed[0]!.reason).toMatch(/^malformed model output/);
   });
 
   it("non-public items are never sent to the model", async () => {
@@ -567,5 +568,19 @@ describe("search", () => {
     await store.commit(ops);
     const r = (await (await call(store, env(), "GET", "/api/items?q=90/2026/TT-BGDĐT&limit=100")).json()) as { items: Item[] };
     expect(r.items[0]?.id).toBe("it005");
+  });
+});
+
+describe("lenient model output", () => {
+  it("accepts a bare object, extra items and long strings; explains MAX_TOKENS", async () => {
+    const { coerceAnalyses, modelFailureReason } = await import("@eduintel/shared");
+    const raw = { itemId: "x", summary: Array.from({ length: 8 }, (_, i) => ({ text: `Ý ${i} `.repeat(200), evidence: { sourceId: "x", quote: "trích dẫn hợp lệ" } })), relevance: { level: "HIGH?" }, proposedActions: ["Làm A"], timeline: [{ kind: "effective", date: "", evidence: { quote: "abc def" } }] };
+    const [a] = coerceAnalyses(raw);
+    expect(a!.summary.length).toBe(5);
+    expect(a!.summary[0]!.text.length).toBe(600);
+    expect(a!.relevance.level).toBe("medium");
+    expect(a!.timeline).toEqual([]);
+    expect(a!.proposedActions).toEqual([{ title: "Làm A" }]);
+    expect(modelFailureReason({ candidates: [{ finishReason: "MAX_TOKENS" }] })).toMatch(/MAX_TOKENS/);
   });
 });

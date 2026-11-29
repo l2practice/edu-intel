@@ -1,10 +1,10 @@
-import { diffDays, formatVnDateTime, type Item, type LegalEvent, type SyncStatus as SyncT, vnDateOf } from "@eduintel/shared";
+import { diffDays, formatDateOnly, formatVnDateTime, type Item, type LegalEvent, type SyncStatus as SyncT, vnDateOf } from "@eduintel/shared";
 import { useQuery } from "@tanstack/react-query";
-import { Sparkles } from "lucide-react";
+import { AlertCircle, ArrowRight, CalendarDays, ChevronRight, FilePlus2, FileText, FolderOpen, Globe, GraduationCap, Layers, Mail, MapPin, Sparkles, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ItemDetail } from "../components/ItemDetail";
-import { Badge, Card, cx, DocumentCard, EmptyState, ErrorState, type ItemView, PageHeader, Skeleton, StatTile, Timeline } from "../components/ui";
+import { Badge, cx, DocumentCard, ErrorState, type ItemView, Skeleton, SyncLine } from "../components/ui";
 import { get, post } from "../lib/api";
 import { appNow } from "../lib/clock";
 
@@ -56,104 +56,144 @@ export function GlancePage() {
   const today = vnDateOf(appNow());
   return (
     <>
-      <PageHeader
-        title="Glance"
-        subtitle={d?.lastVisitAt ? `“Mới” tính từ lần xem trước: ${formatVnDateTime(d.lastVisitAt)}. Mở trang không tự đánh dấu đã đọc.` : "Lần xem đầu tiên — mọi mục trong khoảng thời gian đều được tính là mới."}
-        scope="glance"
-        actions={
-          <div role="tablist" aria-label="Khoảng thời gian" className="flex flex-wrap gap-1">
-            {WINDOWS.map(([k, l]) => (
-              <button key={k} role="tab" aria-selected={win === k} onClick={() => setWin(k)} className={cx("min-h-10 rounded-full border px-3 text-sm md:min-h-8", win === k ? "border-navy bg-navy text-white" : "border-line bg-card text-muted hover:bg-bg")}>
-                {l}
-              </button>
-            ))}
+      <header className="mb-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex min-w-0 items-start gap-3">
+            <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-info-bg text-brand" aria-hidden>
+              <Layers size={24} />
+            </span>
+            <div className="min-w-0">
+              <h1 className="text-xl font-semibold text-navy md:text-2xl">Glance</h1>
+              <p className="text-sm text-muted">
+                {d?.lastVisitAt ? <>“Mới” tính từ lần xem trước: {formatVnDateTime(d.lastVisitAt)}. Mở trang không tự đánh dấu đã đọc.</> : "Lần xem đầu tiên — mọi mục trong khoảng thời gian đều được tính là mới."}
+              </p>
+            </div>
           </div>
-        }
-      />
+          <SyncLine scope="glance" />
+        </div>
+        <div role="tablist" aria-label="Khoảng thời gian" className="mt-3 flex flex-wrap gap-2">
+          {WINDOWS.map(([k, l]) => (
+            <button key={k} role="tab" aria-selected={win === k} onClick={() => setWin(k)} className={cx("min-h-10 rounded-full border px-4 text-sm md:min-h-9", win === k ? "border-navy bg-navy font-semibold text-white" : "border-line bg-card text-ink hover:bg-bg")}>
+              {l}
+            </button>
+          ))}
+        </div>
+      </header>
       {q.isLoading && <Skeleton lines={6} />}
       {q.isError && <ErrorState error={q.error} retry={() => q.refetch()} />}
       {d && (
         <div className={cx("grid gap-4", sel ? "lg:grid-cols-[minmax(0,1fr)_minmax(380px,460px)]" : "lg:grid-cols-12")}>
           <div className={cx("grid min-w-0 content-start gap-4", !sel && "lg:col-span-8")}>
-            <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-              <StatTile label="Mới từ lần xem trước" value={d.counts.newSinceVisit} tone={d.counts.newSinceVisit ? "ok" : "neutral"} />
-              <StatTile label="Chưa đọc" value={d.counts.unread} />
-              <StatTile label="Mốc ≤ 7 ngày" value={d.counts.urgent} tone={d.counts.urgent ? "warn" : "neutral"} />
-              <StatTile label="Trong khoảng đã chọn" value={d.counts.inWindow} />
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+              <IconStat icon={<FilePlus2 size={22} />} label="Mới từ lần xem trước" value={d.counts.newSinceVisit} tone="blue" />
+              <IconStat icon={<Mail size={22} />} label="Chưa đọc" value={d.counts.unread} tone="blue" />
+              <IconStat icon={<AlertCircle size={22} />} label="Mốc ≤ 7 ngày" value={d.counts.urgent} tone={d.counts.urgent ? "orange" : "slate"} />
+              <IconStat icon={<Layers size={22} />} label="Trong khoảng đã chọn" value={d.counts.inWindow} tone="teal" />
             </div>
 
-            <Card aria-labelledby="brief-h">
-              <h2 id="brief-h" className="mb-2 flex items-center gap-2 font-semibold text-navy">
-                <Sparkles size={16} aria-hidden /> Bản tin AI
-              </h2>
-              {d.briefing.points.length ? (
-                <ul className="grid gap-2">
-                  {d.briefing.points.map((p) => (
-                    <li key={p.itemId} className="text-sm">
-                      {p.text}{" "}
-                      <button type="button" onClick={() => setSel(p.itemId)} className="text-xs text-brand hover:underline">[{p.title.slice(0, 50)}…]</button>
-                      {p.quote && <div className="text-xs italic text-muted">“{p.quote}”</div>}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-sm text-muted">{d.briefing.note}</p>
-              )}
-              <p className="mt-2 text-xs text-muted">Chỉ gồm các ý AI đã được đối chiếu nguyên văn với nguồn. Tạo lúc {formatVnDateTime(d.briefing.generatedAt)}.</p>
-            </Card>
+            <section aria-labelledby="brief-h" className="relative overflow-hidden rounded-xl border border-line bg-card p-4">
+              <div className="flex flex-col gap-3 md:flex-row md:items-center">
+                <h2 id="brief-h" className="flex shrink-0 items-center gap-2 text-lg font-semibold text-navy md:w-40 md:border-r md:border-line md:pr-4">
+                  <Sparkles size={22} className="text-brand" aria-hidden /> Bản tin AI
+                </h2>
+                <div className="min-w-0 flex-1 md:pr-24">
+                  {d.briefing.points.length ? (
+                    <ul className="grid gap-1.5">
+                      {d.briefing.points.map((p) => (
+                        <li key={p.itemId} className="text-sm">
+                          {p.text}{" "}
+                          <button type="button" onClick={() => setSel(p.itemId)} className="text-xs text-brand hover:underline">[{p.title.slice(0, 50)}…]</button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="font-medium text-navy">{d.briefing.note}</p>
+                  )}
+                  <p className="mt-1 text-xs text-muted">Chỉ gồm các ý AI đã được đối chiếu nguyên văn với nguồn. Tạo lúc {formatVnDateTime(d.briefing.generatedAt)}.</p>
+                </div>
+              </div>
+              <span aria-hidden className="pointer-events-none absolute -bottom-6 right-4 hidden h-24 w-28 rounded-full bg-gradient-to-tr from-info-bg to-transparent md:block" />
+              <span aria-hidden className="pointer-events-none absolute bottom-4 right-8 hidden rotate-[-8deg] rounded-lg bg-brand px-2.5 py-1.5 text-sm font-bold text-white shadow-md md:block">AI</span>
+            </section>
 
             {d.urgent.length > 0 && (
-              <Card aria-labelledby="urgent-h" className="border-warn/40">
-                <h2 id="urgent-h" className="mb-2 font-semibold text-warn">Mốc khẩn (trong 7 ngày)</h2>
-                <ul className="grid gap-1.5">
-                  {d.urgent.map((e) => {
-                    const left = diffDays(today, e.date);
-                    return (
-                      <li key={e.id} className="flex flex-wrap items-center gap-2 text-sm">
-                        <Badge tone={left <= 1 ? "bad" : "warn"}>{left === 0 ? "Hôm nay" : `Còn ${left} ngày`}</Badge>
-                        <button type="button" onClick={() => setSel(e.itemId)} className="text-left hover:underline">{EV_LABEL[e.type] ?? e.type}: {e.number ?? e.itemTitle}</button>
-                        {e.verification === "ai_extracted" && <Badge tone="warn">AI đề xuất</Badge>}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </Card>
+              <section aria-labelledby="urgent-h" className="rounded-xl border border-warn/40 bg-warn-bg p-4">
+                <div className="flex flex-col gap-3 md:flex-row md:items-center">
+                  <h2 id="urgent-h" className="flex shrink-0 items-center gap-2 font-semibold text-warn md:w-40 md:border-r md:border-warn/30 md:pr-4">
+                    <TriangleAlert size={26} aria-hidden />
+                    <span className="leading-tight">Mốc khẩn<br /><span className="text-sm font-medium">(trong 7 ngày)</span></span>
+                  </h2>
+                  <ul className="grid flex-1 gap-2">
+                    {d.urgent.map((e) => {
+                      const left = diffDays(today, e.date);
+                      return (
+                        <li key={e.id} className="flex flex-wrap items-center gap-2 text-sm">
+                          <span className={cx("rounded-md px-2 py-1 text-xs font-semibold", left <= 1 ? "bg-bad-bg text-bad" : "bg-card text-warn")}>{left === 0 ? "Hôm nay" : `Còn ${left} ngày`}</span>
+                          <button type="button" onClick={() => setSel(e.itemId)} className="text-left font-medium text-ink hover:underline">{EV_LABEL[e.type] ?? e.type}: {e.number ?? e.itemTitle}</button>
+                          {e.verification === "ai_extracted" && <Badge tone="warn">AI đề xuất</Badge>}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              </section>
             )}
 
             <section aria-labelledby="new-h">
-              <h2 id="new-h" className="mb-2 font-semibold text-navy">Mới từ lần xem trước</h2>
+              <h2 id="new-h" className="mb-2 flex items-center gap-2 text-lg font-semibold text-navy"><FileText size={20} aria-hidden /> Mới từ lần xem trước</h2>
               {d.newSinceVisit.length ? (
-                <div className="grid gap-2">{d.newSinceVisit.map((i) => <DocumentCard key={i.id} item={i} onOpen={setSel} selected={sel === i.id} />)}</div>
+                <div className="grid gap-2">
+                  {d.newSinceVisit.slice(0, 8).map((i) => <DocumentCard key={i.id} item={i} onOpen={setSel} selected={sel === i.id} />)}
+                  {d.counts.newSinceVisit > 8 && (
+                    <button type="button" onClick={() => nav("/kho-luu-tru")} className="inline-flex items-center justify-center gap-1 rounded-lg border border-line bg-card py-2.5 text-sm font-medium text-brand hover:bg-bg">
+                      Xem tất cả {d.counts.newSinceVisit} mục mới <ArrowRight size={15} aria-hidden />
+                    </button>
+                  )}
+                </div>
               ) : (
-                <EmptyState title="Không có mục mới">Không có nghĩa là hệ thống lỗi — xem trạng thái đồng bộ ở trên để biết lần kiểm tra gần nhất.</EmptyState>
+                <div className="flex flex-col items-center rounded-xl border border-dashed border-line bg-card px-4 py-8 text-center">
+                  <FolderOpen size={44} className="mb-2 text-brand/60" aria-hidden />
+                  <p className="font-semibold text-navy">Không có mục mới</p>
+                  <p className="mt-1 text-sm text-muted">Không có nghĩa là hệ thống lỗi — xem trạng thái đồng bộ ở trên để biết lần kiểm tra gần nhất.</p>
+                </div>
               )}
             </section>
 
             <div className="grid gap-4 md:grid-cols-2">
-              <RegionList title="Quốc gia" items={d.byRegion.national} onOpen={setSel} />
-              <RegionList title="Đồng Nai" items={d.byRegion.dong_nai} onOpen={setSel} empty="Chưa có nguồn Đồng Nai đã xác minh." />
-              <RegionList title="Đại học / DNU" items={d.byRegion.university} onOpen={setSel} empty="Chưa có adapter trường đại học đã xác minh." />
+              <RegionList icon={<Globe size={20} />} title="Quốc gia" to="/chinh-sach" items={d.byRegion.national} onOpen={setSel} />
+              <RegionList icon={<MapPin size={20} />} title="Đồng Nai" to="/dong-nai" items={d.byRegion.dong_nai} onOpen={setSel} empty="Chưa có tin Đồng Nai trong khoảng này." />
+              <RegionList icon={<GraduationCap size={20} />} title="Đại học / DNU" to="/dai-hoc" items={d.byRegion.university} onOpen={setSel} empty="Chưa có thông báo của các trường trong khoảng này." />
             </div>
           </div>
 
           {sel ? (
             <ItemDetail id={sel} onClose={() => setSel(null)} />
           ) : (
-            <aside className="grid content-start gap-4 lg:col-span-4" aria-label="Mốc sắp tới">
-              <Card aria-labelledby="up-h">
-                <h2 id="up-h" className="mb-3 font-semibold text-navy">Mốc hiệu lực & hạn sắp tới</h2>
-                <Timeline
-                  events={d.upcoming.map((e) => ({
-                    id: e.id,
-                    date: e.date,
-                    label: `${EV_LABEL[e.type] ?? e.type}${e.number ? ` · ${e.number}` : ""}`,
-                    sub: e.itemTitle,
-                    tone: diffDays(today, e.date) <= 7 ? "warn" : undefined,
-                    onClick: () => setSel(e.itemId),
-                  }))}
-                />
-                <button type="button" onClick={() => nav("/ma-tran")} className="mt-3 text-sm text-brand hover:underline">Mở Ma trận hiệu lực →</button>
-              </Card>
+            <aside className="lg:col-span-4" aria-label="Mốc sắp tới">
+              <section aria-labelledby="up-h" className="rounded-xl border border-line bg-card p-4 lg:sticky lg:top-20">
+                <h2 id="up-h" className="mb-3 flex items-center gap-2 text-lg font-semibold text-navy"><CalendarDays size={22} className="text-brand" aria-hidden /> Mốc hiệu lực & hạn sắp tới</h2>
+                {d.upcoming.length ? (
+                  <ol className="relative grid gap-1 border-l-2 border-line pl-4">
+                    {d.upcoming.map((e, idx) => {
+                      const left = diffDays(today, e.date);
+                      const hot = left <= 7;
+                      return (
+                        <li key={e.id} className={cx("relative -ml-1 rounded-lg p-2", hot && idx === 0 && "bg-warn-bg")}>
+                          <span className={cx("absolute -left-[19px] top-3.5 h-3 w-3 rounded-full border-2 border-card", hot ? "bg-warn" : "bg-brand")} aria-hidden />
+                          <span className={cx("inline-block rounded-md px-2 py-0.5 text-xs font-semibold tabular", hot ? "bg-card text-warn" : "bg-info-bg text-brand")}>{formatDateOnly(e.date)}</span>
+                          <button type="button" className="mt-1 block text-left text-sm font-semibold text-ink hover:underline" onClick={() => setSel(e.itemId)}>
+                            {EV_LABEL[e.type] ?? e.type}{e.number ? ` · ${e.number}` : ""}
+                          </button>
+                          {e.itemTitle && <p className="line-clamp-2 text-xs text-muted">{e.itemTitle}</p>}
+                        </li>
+                      );
+                    })}
+                  </ol>
+                ) : (
+                  <p className="text-sm text-muted">Không có mốc nào trong 90 ngày tới.</p>
+                )}
+                <button type="button" onClick={() => nav("/ma-tran")} className="mt-3 inline-flex items-center gap-1 text-sm font-medium text-brand hover:underline">Mở Ma trận hiệu lực <ArrowRight size={15} aria-hidden /></button>
+              </section>
             </aside>
           )}
         </div>
@@ -162,14 +202,39 @@ export function GlancePage() {
   );
 }
 
-function RegionList({ title, items, onOpen, empty }: { title: string; items: Item[]; onOpen: (id: string) => void; empty?: string }) {
+const TONES = {
+  blue: "bg-info-bg text-brand",
+  orange: "bg-warn-bg text-warn",
+  teal: "bg-ok-bg text-ok",
+  slate: "bg-bg text-muted",
+} as const;
+
+function IconStat({ icon, label, value, tone }: { icon: React.ReactNode; label: string; value: number; tone: keyof typeof TONES }) {
   return (
-    <Card aria-label={title}>
-      <h3 className="mb-2 text-sm font-semibold text-navy">{title}</h3>
+    <div className="flex items-center gap-3 rounded-xl border border-line bg-card p-3">
+      <span className={cx("grid h-11 w-11 shrink-0 place-items-center rounded-xl", TONES[tone])} aria-hidden>{icon}</span>
+      <div className="min-w-0">
+        <div className="text-xs text-muted">{label}</div>
+        <div className={cx("text-2xl font-semibold tabular", tone === "orange" ? "text-warn" : "text-navy")}>{value}</div>
+      </div>
+    </div>
+  );
+}
+
+function RegionList({ icon, title, to, items, onOpen, empty }: { icon: React.ReactNode; title: string; to: string; items: Item[]; onOpen: (id: string) => void; empty?: string }) {
+  const nav = useNavigate();
+  return (
+    <section aria-label={title} className="rounded-xl border border-line bg-card p-4">
+      <button type="button" onClick={() => nav(to)} className="mb-2 flex w-full items-center gap-2 border-b border-line pb-2 text-left font-semibold text-navy hover:text-brand">
+        <span className="text-brand" aria-hidden>{icon}</span>
+        <span className="flex-1">{title}</span>
+        <ChevronRight size={18} className="text-muted" aria-hidden />
+      </button>
       {items.length ? (
         <ul className="grid gap-1.5">
           {items.slice(0, 5).map((i) => (
-            <li key={i.id}>
+            <li key={i.id} className="flex gap-2">
+              <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-ok" aria-hidden />
               <button type="button" onClick={() => onOpen(i.id)} className="line-clamp-2 text-left text-sm hover:underline">{i.title}</button>
             </li>
           ))}
@@ -177,6 +242,6 @@ function RegionList({ title, items, onOpen, empty }: { title: string; items: Ite
       ) : (
         <p className="text-sm text-muted">{empty ?? "Không có mục trong khoảng này."}</p>
       )}
-    </Card>
+    </section>
   );
 }

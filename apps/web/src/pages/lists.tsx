@@ -158,3 +158,24 @@ export function SavedPage() {
     </>
   );
 }
+
+const ADM: Record<string, { title: string; topic: string; sub: string }> = {
+  anh: { title: "Tuyển sinh Sư phạm tiếng Anh & Ngôn ngữ Anh", topic: "adm_english", sub: "Tin tuyển sinh có nhắc ngành Sư phạm tiếng Anh, Ngôn ngữ Anh hoặc tiếng Anh — từ các trường miền Nam, Tây Nam Bộ và báo chí." },
+  "cu-nhan": { title: "Tuyển sinh cử nhân", topic: "adm_bachelor", sub: "Tuyển sinh đại học (chính quy, liên thông, văn bằng 2), điểm chuẩn, xét tuyển." },
+  "thac-si": { title: "Tuyển sinh thạc sĩ", topic: "adm_master", sub: "Tuyển sinh cao học / thạc sĩ." },
+  "tien-si": { title: "Tuyển sinh tiến sĩ", topic: "adm_doctor", sub: "Tuyển sinh nghiên cứu sinh / tiến sĩ." },
+};
+
+export function AdmissionsPage({ level }: { level: keyof typeof ADM }) {
+  const a = ADM[level]!;
+  return (
+    <ItemFeedPage
+      key={level}
+      title={a.title}
+      subtitle={`${a.sub} Phân loại tự động theo từ khoá trong tiêu đề/trích đoạn; tin quá 1 năm không hiển thị.`}
+      scope="universities"
+      params={{ topic: a.topic }}
+      emptyText="Chưa có tin tuyển sinh phù hợp. Các trường và báo được kiểm tra định kỳ."
+    />
+  );
+}
