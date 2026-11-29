@@ -33,7 +33,7 @@
 6. AI: set `GEMINI_ENABLED="true"`, deploy, open **AI & hạn mức → Kiểm tra model khả dụng**; adjust `GEMINI_MODEL` if the default isn't listed.
 
 ## 3. Web (`apps/web`) on Cloudflare Pages
-- Build command `npm ci && npm run build -w @eduintel/web`, output `apps/web/dist`, root `eduintel/`.
+- Build command `npm ci && npm run build -w @eduintel/web`, output `apps/web/dist`, root directory = repository root.
 - Env vars: `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID`, `VITE_API_BASE` (public identifiers only — never secrets).
 - SPA fallback: add `apps/web/public/_redirects` with `/* /index.html 200` if deep links 404.
 
@@ -41,7 +41,7 @@
 - OAuth consent screen: External, **Testing**, add the owner as test user. Refresh tokens expire after ~7 days in Testing → the app shows "Kết nối lại". Publishing the app removes that limit; `drive.file` is a non-sensitive scope (verify current policy).
 
 ## 5. Optional collector
-- Copy `collectors/python/github-workflow.example.yml` into a **private** repo's `.github/workflows/`; set secrets `EDUINTEL_API`, `EDUINTEL_COLLECTOR_SECRET`.
+- Copy `collectors/python/github-workflow.example.yml` to `.github/workflows/eduintel-collector.yml` in this private repo; set secrets `EDUINTEL_API`, `EDUINTEL_COLLECTOR_SECRET`.
 
 ## Acceptance smoke test (after deploy)
 1. Sign in with the owner account → Glance loads; a different Google account sees "Không có quyền truy cập".

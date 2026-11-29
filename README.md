@@ -7,7 +7,7 @@
 ## Cấu trúc
 
 ```
-eduintel/
+edu-intel/
 ├─ apps/web          React + Vite + Tailwind (PWA, Cloudflare Pages)
 ├─ apps/worker       Cloudflare Worker: API, cron, Firestore REST, Gemini, Drive
 ├─ packages/shared   Schema (Zod), thời gian UTC+7, parser RSS/Công báo, nhắc hạn, kiểm tra trích dẫn AI
@@ -20,7 +20,7 @@ eduintel/
 ## Chạy thử nhanh (không cần khoá nào)
 
 ```bash
-cd eduintel
+git clone https://github.com/l2practice/edu-intel && cd edu-intel
 npm install
 npm run dev:web          # mở http://localhost:5173 → “Mở chế độ DEMO”
 ```
