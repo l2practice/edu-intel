@@ -25,14 +25,17 @@ interface TokenDoc {
   status: "connected" | "reconnect_required";
 }
 
-export type DriveStatus = { state: "not_configured" | "not_connected" | "connected" | "reconnect_required"; connectedAt: string | null; message: string };
+export type DriveStatus = { state: "not_configured" | "not_connected" | "connected" | "reconnect_required" | "local_memory"; connectedAt: string | null; message: string };
 
 export function driveConfigured(env: Env): boolean {
   return !!(env.GOOGLE_OAUTH_CLIENT_ID && env.GOOGLE_OAUTH_CLIENT_SECRET && env.TOKEN_ENC_KEY && env.DRIVE_REDIRECT_URI);
 }
 
 export async function driveStatus(store: DocStore, env: Env, uid: string): Promise<DriveStatus> {
-  if (!driveConfigured(env)) return { state: "not_configured", connectedAt: null, message: "Chưa cấu hình OAuth client / khoá mã hoá trên Worker" };
+  if (!driveConfigured(env)) {
+    if (env.ENVIRONMENT === "local") return { state: "local_memory", connectedAt: null, message: "Cục bộ/DEMO: tệp lưu tạm trong bộ nhớ, mất khi tải lại trang" };
+    return { state: "not_configured", connectedAt: null, message: "Chưa cấu hình OAuth client / khoá mã hoá trên Worker" };
+  }
   const t = await store.get<TokenDoc>(COL.secrets(uid), "drive");
   if (!t) return { state: "not_connected", connectedAt: null, message: "Chưa kết nối Google Drive" };
   return t.data.status === "connected"

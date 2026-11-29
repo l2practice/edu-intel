@@ -35,7 +35,9 @@ import {
   validateUpload,
   vnDateOf,
   addDays,
+  cloudAiDecision,
   CONGBAO_ATTACHMENT_HOSTS,
+  docIdFor,
 } from "@eduintel/shared";
 import { z } from "zod";
 import { requireOwner } from "./auth";
@@ -43,7 +45,8 @@ import { hmacSign, hmacVerify } from "./crypto";
 import { buildDigest } from "./digest";
 import * as drive from "./drive";
 import type { Env } from "./env";
-import { analyzeItems, analyzePdf, quotaPolicy, resolveAi, saveAiSettings, sourceDocFor, validateModel } from "./gemini";
+import { analyzeItems, analyzePdf, extractDocument, quotaPolicy, resolveAi, saveAiSettings, sourceDocFor, validateModel } from "./gemini";
+import { isLocalFile, isLocalSession, localDelete, localGet, localPut, localStart } from "./localFiles";
 import { safeFetchPdf } from "./fetcher";
 import { HttpError, json, readJson } from "./http";
 import { emptyState } from "./ingest";
@@ -231,18 +234,20 @@ route("GET", "/api/items", async (c, _p, uid) => {
     if (kind) where.push(["kind", "==", kind]);
     const region = sp.get("region");
     if (region) where.push(["region", "==", region]);
-    rows = await c.store.query<Item>(COL.items, { where, orderBy: order, limit: limit + 1, startAfter });
+    // A keyword search scans a bounded window of recent items (not just one page), then ranks.
+    rows = await c.store.query<Item>(COL.items, { where, orderBy: order, limit: sp.get("q") ? 500 : limit + 1, startAfter: sp.get("q") ? undefined : startAfter });
   }
-  const page = rows.slice(0, limit);
+  const q = sp.get("q");
+  const page = q
+    ? keywordRank(q, rows.map((i) => ({ ...i, text: `${i.excerpt ?? ""} ${i.legal?.identity.number ?? ""}` })), limit)
+    : rows.slice(0, limit);
   const reads = await c.store.getMany<ReadState>(COL.readStates(uid), page.map((i) => i.id));
   // Policy signal computed on read so older items benefit from rule updates.
   let out = page.map((i) => ({ ...withRead(i, reads.get(i.id)), policy: policySignal(i.title, i.excerpt) }));
-  const q = sp.get("q");
-  if (q) out = keywordRank(q, out.map((i) => ({ ...i, text: `${i.excerpt ?? ""} ${i.legal?.identity.number ?? ""}` })), limit);
   if (sp.get("unread") === "1") out = out.filter((i) => !i.read);
   if (sp.get("saved") === "1") out = out.filter((i) => i.saved);
   const last = page.at(-1);
-  return json({ items: out, nextCursor: rows.length > limit && last ? `${last.collectedAt}|${last.id}` : null, asOf: c.now.toISOString() });
+  return json({ items: out, nextCursor: !q && rows.length > limit && last ? `${last.collectedAt}|${last.id}` : null, asOf: c.now.toISOString() });
 });
 
 route("GET", "/api/items/:id", async (c, p, uid) => {
@@ -513,6 +518,23 @@ route("POST", "/api/ai/analyze-pdf/:id", async (c, p, uid) => {
   return json(await analyzePdf(c.store, c.env, it.data, pdf, { now: c.now, uid, fetchImpl: c.fetchImpl }));
 });
 
+/**
+ * In-app PDF viewing for public legal items: the Worker fetches the official attachment (same SSRF
+ * rules) and serves it inline. If the source can't be reached server-side (e.g. the gazette CDN's
+ * broken TLS chain) the client falls back to embedding the official URL directly.
+ */
+route("GET", "/api/items/:id/file", async (c, p) => {
+  const it = await c.store.get<Item>(COL.items, p.id!);
+  const att = it?.data.legal?.attachments.filter((a) => /\.pdf$/i.test(a.label))[Number(c.url.searchParams.get("n") ?? 0)];
+  if (!att) throw new HttpError(404, "no_pdf", "Văn bản này không có tệp PDF");
+  try {
+    const bytes = await safeFetchPdf(att.url, { allowedHosts: CONGBAO_ATTACHMENT_HOSTS, fetchImpl: c.fetchImpl });
+    return new Response(bytes as unknown as BodyInit, { headers: { "Content-Type": "application/pdf", "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(att.label)}`, "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff" } });
+  } catch (e) {
+    throw new HttpError(502, "pdf_unreachable", `Máy chủ không tải được PDF (${e instanceof Error ? e.message : "lỗi"})`);
+  }
+});
+
 /** Owner sets the Gemini key/model/enabled from the UI. The key is write-only. */
 route("PUT", "/api/ai/settings", async (c) => {
   const b = z.object({ apiKey: z.string().max(200).nullable().optional(), model: z.string().max(80).optional(), enabled: z.boolean().optional() }).parse(await readJson(c.req));
@@ -641,9 +663,11 @@ route("POST", "/api/docs", async (c, _p, uid) => {
   const doc: PrivateDocument = {
     v: SCHEMA_VERSION, id, uid, driveFileId: null, fileName: b.fileName, mimeType: b.mimeType, sizeBytes: b.sizeBytes, sha256: b.sha256, classification: b.classification,
     cloudAiAuthorized: false, category: b.category ?? null, year: b.year ?? null, unit: b.unit ?? null, issuer: null, number: null, signatory: null, issuedDate: null,
+    subject: null, deadline: null, notes: null, extraction: null,
     uploadState: "uploading", ocrState: b.mimeType.startsWith("image/") ? "unavailable" : "not_needed", archived: false, createdAt: c.now.toISOString(), updatedAt: c.now.toISOString(),
   };
-  const session = await drive.startResumable(c.store, c.env, uid, doc, c.fetchImpl);
+  const local = (await drive.driveStatus(c.store, c.env, uid)).state === "local_memory";
+  const session = local ? localStart(id, b.sizeBytes) : await drive.startResumable(c.store, c.env, uid, doc, c.fetchImpl);
   await c.store.commit([
     { type: "set", col: COL.privateDocs(uid), id, data: { ...doc, uploadSession: session } as unknown as Record<string, unknown> },
     audit("owner", "doc_upload_start", id, `${b.mimeType} ${b.sizeBytes}B ${b.classification}`, c.now),
@@ -654,13 +678,15 @@ route("POST", "/api/docs", async (c, _p, uid) => {
 route("PUT", "/api/docs/:id/chunk", async (c, p, uid) => {
   const rec = await c.store.get<PrivateDocument & { uploadSession?: string }>(COL.privateDocs(uid), p.id!);
   if (!rec?.data.uploadSession) throw new HttpError(404, "no_upload_session");
-  const start = Number(c.req.headers.get("X-Upload-Offset"));
+  // Offset from the header or ?offset= (browsers' fetch wrappers may not forward custom headers).
+  const rawOffset = c.req.headers.get("X-Upload-Offset") ?? c.url.searchParams.get("offset");
+  const start = rawOffset === null || rawOffset === "" ? Number.NaN : Number(rawOffset);
   if (!Number.isInteger(start) || start < 0 || start >= rec.data.sizeBytes) throw new HttpError(400, "bad_offset");
   const body = await c.req.arrayBuffer();
   if (body.byteLength === 0 || body.byteLength > 8 * 1024 * 1024) throw new HttpError(400, "bad_chunk");
   if (start + body.byteLength < rec.data.sizeBytes && body.byteLength % (256 * 1024) !== 0) throw new HttpError(400, "chunk_not_aligned");
   try {
-    const r = await drive.putChunk(c.store, c.env, uid, rec.data.uploadSession, body, start, rec.data.sizeBytes, c.fetchImpl);
+    const r = isLocalSession(rec.data.uploadSession) ? localPut(rec.data.uploadSession, body, start) : await drive.putChunk(c.store, c.env, uid, rec.data.uploadSession, body, start, rec.data.sizeBytes, c.fetchImpl);
     if (r.done) {
       await c.store.commit([{ type: "merge", col: COL.privateDocs(uid), id: p.id!, data: { driveFileId: r.fileId, uploadState: "stored", uploadSession: null, updatedAt: c.now.toISOString() } }]);
       return json({ done: true });
@@ -673,24 +699,78 @@ route("PUT", "/api/docs/:id/chunk", async (c, p, uid) => {
 });
 
 route("PATCH", "/api/docs/:id", async (c, p, uid) => {
-  const b = PrivateDocument.pick({ classification: true, cloudAiAuthorized: true, category: true, year: true, unit: true, issuer: true, number: true, signatory: true, issuedDate: true, archived: true, fileName: true }).partial().parse(await readJson(c.req));
+  const b = PrivateDocument.pick({ classification: true, cloudAiAuthorized: true, category: true, year: true, unit: true, issuer: true, number: true, signatory: true, issuedDate: true, archived: true, fileName: true, subject: true, deadline: true, notes: true }).partial().parse(await readJson(c.req));
   const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), p.id!);
   if (!cur) throw new HttpError(404, "not_found");
   const next = { ...cur.data, ...b, updatedAt: c.now.toISOString() };
   // Confidential files can never carry a cloud-AI authorisation.
   if (next.classification === "confidential") next.cloudAiAuthorized = false;
-  await c.store.commit([{ type: "set", col: COL.privateDocs(uid), id: p.id!, data: next as unknown as Record<string, unknown> }, audit("owner", "doc_update", p.id!, Object.keys(b).join(","), c.now)]);
+  const ops: WriteOp[] = [{ type: "set", col: COL.privateDocs(uid), id: p.id!, data: next as unknown as Record<string, unknown> }, audit("owner", "doc_update", p.id!, Object.keys(b).join(","), c.now)];
+  if ("deadline" in b) ops.push(...(await deadlineTaskOps(c, uid, next)));
+  await c.store.commit(ops);
   return json(next);
+});
+
+/** A document deadline is mirrored as one owner task (id task_doc_<docId>) so it gets reminders. */
+async function deadlineTaskOps(c: Ctx, uid: string, d: PrivateDocument): Promise<WriteOp[]> {
+  const id = `task_doc_${d.id}`;
+  const cur = (await c.store.get<Task>(COL.tasks(uid), id))?.data;
+  if (!d.deadline) return cur && cur.status !== "done" ? [{ type: "merge", col: COL.tasks(uid), id, data: { status: "dismissed", updatedAt: c.now.toISOString() } }] : [];
+  const t: Task = {
+    v: SCHEMA_VERSION, id, uid, title: `Hạn công văn: ${d.subject ?? d.number ?? d.fileName}`.slice(0, 300), notes: d.number ? `Số ${d.number}${d.issuer ? ` — ${d.issuer}` : ""}` : null,
+    dueDate: d.deadline, priority: "high", status: cur?.status === "done" ? "done" : cur?.status ?? "todo", snoozedUntil: null, evidenceItemIds: [d.id], origin: "owner",
+    createdAt: cur?.createdAt ?? c.now.toISOString(), updatedAt: c.now.toISOString(),
+  };
+  return [{ type: "set", col: COL.tasks(uid), id, data: t as unknown as Record<string, unknown> }];
+}
+
+/** AI extraction for an uploaded document, behind the privacy gate. Results are suggestions. */
+route("POST", "/api/docs/:id/analyze", async (c, p, uid) => {
+  const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), p.id!);
+  if (!cur?.data.driveFileId) throw new HttpError(404, "not_found");
+  const d = cur.data;
+  const prefs = await loadPrefs(c.store, uid);
+  const gate = cloudAiDecision(d, prefs);
+  if (!gate.allowed) {
+    const why = { confidential: "Tài liệu Mật không bao giờ được gửi tới AI đám mây. Hãy nhập thông tin thủ công.", not_authorized: "Hãy tick “Tôi xác nhận được phép xử lý tệp này bằng AI” cho tệp này trước.", privacy_not_acknowledged: "Hãy bật quyền AI cho tài liệu Nội bộ trong Cài đặt (sau khi đọc chính sách dữ liệu)." }[gate.reason];
+    return json({ ok: false, message: why });
+  }
+  if (!(d.mimeType === "application/pdf" || d.mimeType.startsWith("image/"))) return json({ ok: false, message: "AI hiện đọc được PDF và ảnh; với DOCX/XLSX hãy lưu thành PDF rồi tải lên." });
+  let bytes: Uint8Array;
+  if (isLocalFile(d.driveFileId)) {
+    const b = localGet(d.driveFileId!);
+    if (!b) return json({ ok: false, message: "Tệp tạm đã mất (trang đã tải lại) — hãy tải lên lại." });
+    bytes = b;
+  } else bytes = new Uint8Array(await (await drive.downloadFile(c.store, c.env, uid, d.driveFileId!, c.fetchImpl)).arrayBuffer());
+  const r = await extractDocument(c.store, c.env, d, bytes, { now: c.now, fetchImpl: c.fetchImpl });
+  if (!r.ok) return json(r);
+  const ops: WriteOp[] = [
+    { type: "merge", col: COL.privateDocs(uid), id: d.id, data: { extraction: r.extraction, updatedAt: c.now.toISOString() } },
+    audit("owner", "doc_ai_extract", d.id, `${r.extraction.deadlines.length} deadlines`, c.now),
+  ];
+  // Deadlines become PROPOSED tasks; the owner accepts them in Việc cần làm.
+  for (const dl of r.extraction.deadlines) {
+    const id = await docIdFor("task", `${d.id}|${dl.date}|${dl.task}`);
+    ops.push({ type: "set", col: COL.tasks(uid), id, data: { v: SCHEMA_VERSION, id, uid, title: dl.task.slice(0, 300), notes: `Từ công văn ${d.number ?? d.fileName}${dl.quote ? ` — “${dl.quote}”` : ""}`.slice(0, 4000), dueDate: dl.date, priority: "high", status: "proposed", snoozedUntil: null, evidenceItemIds: [d.id], origin: "ai_suggested", createdAt: c.now.toISOString(), updatedAt: c.now.toISOString() } });
+  }
+  await c.store.commit(ops);
+  return json({ ok: true, message: `Đã trích xuất: ${r.extraction.summary.length} ý tóm tắt, ${r.extraction.deadlines.length} hạn (đã thêm vào Việc cần làm, chờ bạn chấp nhận).`, extraction: r.extraction });
 });
 
 route("GET", "/api/docs/:id/download", async (c, p, uid) => {
   const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), p.id!);
   if (!cur?.data.driveFileId) throw new HttpError(404, "not_found");
-  const r = await drive.downloadFile(c.store, c.env, uid, cur.data.driveFileId, c.fetchImpl);
-  return new Response(r.body, {
+  let bodyOut: BodyInit | null;
+  if (isLocalFile(cur.data.driveFileId)) {
+    const bytes = localGet(cur.data.driveFileId);
+    if (!bytes) throw new HttpError(410, "local_file_gone", "Tệp tạm đã mất (trang đã tải lại)");
+    bodyOut = bytes as unknown as BodyInit;
+  } else bodyOut = (await drive.downloadFile(c.store, c.env, uid, cur.data.driveFileId, c.fetchImpl)).body;
+  const inline = c.url.searchParams.get("inline") === "1" && (cur.data.mimeType === "application/pdf" || cur.data.mimeType.startsWith("image/"));
+  return new Response(bodyOut, {
     headers: {
       "Content-Type": cur.data.mimeType,
-      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(cur.data.fileName)}`,
+      "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(cur.data.fileName)}`,
       "Cache-Control": "no-store, private",
       "X-Content-Type-Options": "nosniff",
       "Content-Security-Policy": "sandbox",
@@ -702,7 +782,10 @@ route("DELETE", "/api/docs/:id", async (c, p, uid) => {
   if (c.url.searchParams.get("confirm") !== p.id) throw new HttpError(400, "confirmation_required", "Cần xác nhận bằng mã tài liệu");
   const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), p.id!);
   if (!cur) throw new HttpError(404, "not_found");
-  if (cur.data.driveFileId) await drive.trashFile(c.store, c.env, uid, cur.data.driveFileId, c.fetchImpl);
+  if (isLocalFile(cur.data.driveFileId)) localDelete(cur.data.driveFileId!);
+  else if (cur.data.driveFileId) await drive.trashFile(c.store, c.env, uid, cur.data.driveFileId, c.fetchImpl);
+  // Linked deadline task goes too.
+  await c.store.commit([{ type: "delete", col: COL.tasks(uid), id: `task_doc_${p.id}` }]);
   await c.store.commit([{ type: "delete", col: COL.privateDocs(uid), id: p.id! }, audit("owner", "doc_delete", p.id!, "moved to Drive trash", c.now)]);
   return json({ ok: true, note: "Tệp đã được chuyển vào Thùng rác của Google Drive" });
 });

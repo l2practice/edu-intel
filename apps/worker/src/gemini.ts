@@ -24,6 +24,11 @@ import {
   geminiResponseSchema,
   sha256Hex,
   validateCitations,
+  DOC_SYSTEM_INSTRUCTION,
+  DocExtractionOutput,
+  docExtractionSchema,
+  isDateOnly,
+  type PrivateDocument,
 } from "@eduintel/shared";
 import { decryptSecret, encryptSecret } from "./crypto";
 import { type Env, intVar } from "./env";
@@ -415,4 +420,67 @@ Mỗi ý phải có evidence với sourceId="${item.id}", quote là câu trích 
   }
   await store.commit(ops);
   return { ok: true, message: `Đã tóm tắt ${summary.length} ý, ${timeline.length} mốc thời gian (cần bạn xác nhận)`, analysisId: key };
+}
+
+// ───────────────────────── Private document extraction ─────────────────────────
+
+/**
+ * Extract metadata, summary and deadlines from an uploaded document. The caller MUST have passed
+ * cloudAiDecision() first. Output is stored as suggestions (quoteCheck "not_verifiable_file");
+ * deadlines become proposed tasks only.
+ */
+export async function extractDocument(store: DocStore, env: Env, d: PrivateDocument, bytes: Uint8Array, opts: { now: Date; fetchImpl?: typeof fetch }): Promise<{ ok: true; extraction: NonNullable<PrivateDocument["extraction"]> } | { ok: false; message: string }> {
+  if (d.classification === "confidential") return { ok: false, message: "Tài liệu Mật không được gửi tới AI" }; // defence in depth
+  const cfg = await resolveAi(store, env);
+  if (!cfg.ok) return { ok: false, message: cfg.reason };
+  if (bytes.byteLength > 15 * 1024 * 1024) return { ok: false, message: "Tệp lớn hơn 15 MB" };
+  const policy = quotaPolicy(env);
+  const est = Math.max(3000, Math.round(bytes.byteLength / 150));
+  const { cur } = await loadCounter(store, policy, opts.now);
+  const decision = canSpend(cur?.data ?? null, policy, est, opts.now);
+  if (!decision.ok) return { ok: false, message: `Dừng để giữ hạn mức (${decision.reason})` };
+  await recordUsage(store, policy, opts.now, { calls: 1, estInputTokens: est });
+  const r = await (opts.fetchImpl ?? fetch)(`${API}/models/${encodeURIComponent(cfg.model)}:generateContent`, {
+    method: "POST",
+    headers: { "x-goog-api-key": cfg.key, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: DOC_SYSTEM_INSTRUCTION }] },
+      contents: [{ role: "user", parts: [{ inlineData: { mimeType: d.mimeType, data: toBase64(bytes) } }, { text: `Trích xuất thông tin công văn trong tệp "${d.fileName.replace(/["<>]/g, "")}". Trả JSON theo schema.` }] }],
+      generationConfig: { responseMimeType: "application/json", responseSchema: docExtractionSchema(), temperature: 0.1, maxOutputTokens: 2048 },
+    }),
+  });
+  if (r.status === 429) {
+    const until = new Date(opts.now.getTime() + backoffMs(1, r.headers.get("Retry-After"), opts.now)).toISOString();
+    await recordUsage(store, policy, opts.now, { rateLimited: 1, blockedUntil: until });
+    return { ok: false, message: `Gemini trả 429 — tạm dừng tới ${until}` };
+  }
+  if (!r.ok) return { ok: false, message: `Gemini lỗi HTTP ${r.status}` };
+  const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[]; usageMetadata?: { candidatesTokenCount?: number } };
+  if (j.usageMetadata?.candidatesTokenCount) await recordUsage(store, policy, opts.now, { estOutputTokens: j.usageMetadata.candidatesTokenCount });
+  const parsed = DocExtractionOutput.safeParse(parseModelJson(j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? ""));
+  if (!parsed.success) return { ok: false, message: "Kết quả AI sai định dạng" };
+  const o = parsed.data;
+  const dateOk = (x: string | null | undefined) => (x && isDateOnly(x) ? x : null);
+  // A deadline must be a real date that appears in its own quote (when a quote is given).
+  const deadlines = o.deadlines
+    .filter((x) => isDateOnly(x.date))
+    .filter((x) => {
+      if (!x.quote) return true;
+      const [y, m, dd] = x.date.split("-").map(Number) as [number, number, number];
+      const q = x.quote.toLowerCase();
+      return [`${dd}/${m}/${y}`, `${String(dd).padStart(2, "0")}/${String(m).padStart(2, "0")}/${y}`, `ngày ${dd} tháng ${m}`, `ngày ${String(dd).padStart(2, "0")} tháng ${String(m).padStart(2, "0")}`, `${dd}/${m}`, `${String(dd).padStart(2, "0")}/${String(m).padStart(2, "0")}`].some((f) => q.includes(f));
+    })
+    .map((x) => ({ date: x.date, task: x.task, quote: x.quote ?? null }));
+  return {
+    ok: true,
+    extraction: {
+      model: cfg.model,
+      createdAt: opts.now.toISOString(),
+      quoteCheck: "not_verifiable_file",
+      fields: { number: o.number ?? null, issuer: o.issuer ?? null, signatory: o.signatory ?? null, issuedDate: dateOk(o.issuedDate), subject: o.subject ?? null },
+      summary: o.summary,
+      deadlines,
+      recipients: o.recipients,
+    },
+  };
 }

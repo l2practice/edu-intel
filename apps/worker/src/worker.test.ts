@@ -334,7 +334,7 @@ describe("Google Drive OAuth", () => {
     const store = new MemoryStore();
     const bad = call(store, e, "POST", "/api/docs", { fileName: "x.pdf", mimeType: "application/pdf", sizeBytes: 10, sha256: "a".repeat(64), headB64: btoa("MZ\x90\x00"), classification: "internal" });
     await expect(bad).rejects.toMatchObject({ code: "invalid_upload" });
-    const doc: PrivateDocument = { v: 1, id: "doc1", uid: "owner-1", driveFileId: "f1", fileName: "a.pdf", mimeType: "application/pdf", sizeBytes: 10, sha256: "b".repeat(64), classification: "internal", cloudAiAuthorized: true, category: null, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, uploadState: "stored", ocrState: "not_needed", archived: false, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() };
+    const doc: PrivateDocument = { v: 1, id: "doc1", uid: "owner-1", driveFileId: "f1", fileName: "a.pdf", mimeType: "application/pdf", sizeBytes: 10, sha256: "b".repeat(64), classification: "internal", cloudAiAuthorized: true, category: null, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, subject: null, deadline: null, notes: null, extraction: null, uploadState: "stored", ocrState: "not_needed", archived: false, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() };
     await store.commit([{ type: "set", col: COL.privateDocs("owner-1"), id: "doc1", data: doc as never }]);
     const r = await (await call(store, e, "PATCH", "/api/docs/doc1", { classification: "confidential" })).json() as PrivateDocument;
     expect(r.cloudAiAuthorized).toBe(false);
@@ -484,5 +484,88 @@ describe("Đồng Nai sources", () => {
     expect(res.items.every((i) => i.region === "dong_nai" || i.topics.includes("dong_nai"))).toBe(true);
     expect(res.items.some((i) => i.sourceId === "dongnai_sgddt_vb" && i.policy.score > 0)).toBe(true);
     expect(res.items.find((i) => i.sourceId === "baodongnai_giaoduc")?.publishedAt).toMatch(/^2026-11-/);
+  });
+});
+
+describe("DNU documents: upload, AI extraction, deadlines, reminders", () => {
+  const pdf = new TextEncoder().encode("%PDF-1.7 công văn số 123/ĐHĐN-ĐT ... nộp trước ngày 10/12/2026");
+  const sha = "c".repeat(64);
+  const e = env({ GEMINI_ENABLED: "true", GEMINI_API_KEY: "AIzaSyTESTKEY0123456789abcdefghijklmn" });
+
+  async function upload(store: MemoryStore, classification: "internal" | "confidential" | "public") {
+    const r = await call(store, e, "POST", "/api/docs", { fileName: "cv.pdf", mimeType: "application/pdf", sizeBytes: pdf.byteLength, sha256: sha, headB64: btoa("%PDF"), classification });
+    const { doc } = (await r.json()) as { doc: PrivateDocument };
+    const put = await dispatch({ req: new Request(`http://localhost/api/docs/${doc.id}/chunk`, { method: "PUT", headers: { "X-Upload-Offset": "0" }, body: pdf }), env: e, store, url: new URL(`http://localhost/api/docs/${doc.id}/chunk`), now: NOW });
+    expect(((await put.json()) as { done: boolean }).done).toBe(true);
+    return doc.id;
+  }
+
+  it("local/DEMO mode stores the file in memory and serves it back", async () => {
+    const store = new MemoryStore();
+    const id = await upload(store, "public");
+    const st = (await (await call(store, e, "GET", "/api/drive/status")).json()) as { state: string };
+    expect(st.state).toBe("local_memory");
+    const dl = await call(store, e, "GET", `/api/docs/${id}/download?inline=1`);
+    expect(dl.headers.get("Content-Disposition")).toMatch(/^inline/);
+    expect(new Uint8Array(await dl.arrayBuffer())).toEqual(pdf);
+  });
+
+  it("confidential files are refused before any AI call", async () => {
+    const store = new MemoryStore();
+    const id = await upload(store, "confidential");
+    const spy = vi.fn();
+    const r = (await (await call(store, e, "POST", `/api/docs/${id}/analyze`, {}, spy as unknown as typeof fetch)).json()) as { ok: boolean; message: string };
+    expect(r.ok).toBe(false);
+    expect(r.message).toMatch(/Mật/);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("internal files need the privacy acknowledgement and per-file authorisation", async () => {
+    const store = new MemoryStore();
+    const id = await upload(store, "internal");
+    const r1 = (await (await call(store, e, "POST", `/api/docs/${id}/analyze`, {})).json()) as { ok: boolean };
+    expect(r1.ok).toBe(false);
+    await call(store, e, "PATCH", "/api/prefs", { acknowledgeAiPrivacy: true });
+    await call(store, e, "PATCH", "/api/prefs", { allowCloudAiForInternal: true });
+    await call(store, e, "PATCH", `/api/docs/${id}`, { cloudAiAuthorized: true });
+    const { f, calls } = mockFetch({
+      "https://generativelanguage.googleapis.com/": () =>
+        new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ number: "123/ĐHĐN-ĐT", issuer: "Trường ĐH Đồng Nai", subject: "Nộp đề cương", issuedDate: "2026-11-20", summary: ["Yêu cầu nộp đề cương"], deadlines: [{ date: "2026-12-10", task: "Nộp đề cương chi tiết", quote: "nộp trước ngày 10/12/2026" }, { date: "2026-12-31", task: "Bịa", quote: "không có ngày này" }], recipients: ["Khoa Ngoại ngữ"] }) }] } }] })),
+    });
+    const r2 = (await (await call(store, e, "POST", `/api/docs/${id}/analyze`, {}, f)).json()) as { ok: boolean; extraction: PrivateDocument["extraction"] };
+    expect(calls.length).toBe(1);
+    expect(r2.ok).toBe(true);
+    expect(r2.extraction!.deadlines.map((x) => x.date)).toEqual(["2026-12-10"]); // date not in its quote dropped
+    const tasks = Object.values(store.dump()[COL.tasks("owner-1")]!) as { status: string; dueDate: string }[];
+    expect(tasks).toEqual([expect.objectContaining({ status: "proposed", dueDate: "2026-12-10" })]);
+  });
+
+  it("a document deadline becomes a task and reminds once the day before and on the day", async () => {
+    const store = new MemoryStore();
+    const id = await upload(store, "internal");
+    await call(store, e, "PATCH", `/api/docs/${id}`, { deadline: "2026-11-30", subject: "Báo cáo tự đánh giá CTĐT" });
+    const t = (await store.get<{ title: string; dueDate: string; status: string }>(COL.tasks("owner-1"), `task_doc_${id}`))!.data;
+    expect(t).toMatchObject({ dueDate: "2026-11-30", status: "todo", title: "Hạn công văn: Báo cáo tự đánh giá CTĐT" });
+    const { deliverTaskReminders } = await import("./scheduler");
+    expect(await deliverTaskReminders(store, "owner-1", NOW)).toBe(1); // 29/11 → "ngày mai"
+    expect(await deliverTaskReminders(store, "owner-1", NOW)).toBe(0); // idempotent
+    expect(await deliverTaskReminders(store, "owner-1", new Date("2026-11-30T01:00:00Z"))).toBe(1); // on the day
+    await call(store, e, "PATCH", `/api/docs/${id}`, { deadline: null });
+    expect((await store.get<{ status: string }>(COL.tasks("owner-1"), `task_doc_${id}`))!.data.status).toBe("dismissed");
+  });
+});
+
+describe("search", () => {
+  it("searches beyond the first page of results", async () => {
+    const store = new MemoryStore();
+    const ops = [] as { type: "set"; col: string; id: string; data: never }[];
+    for (let i = 0; i < 300; i++) {
+      const id = `it${String(i).padStart(3, "0")}`;
+      const title = i === 5 ? "Thông tư 90/2026/TT-BGDĐT về nhân sự hỗ trợ giáo dục đại học" : `Tin giáo dục số ${i}`;
+      ops.push({ type: "set", col: COL.items, id, data: { id, kind: "news", title, excerpt: null, collectedAt: new Date(NOW.getTime() + i * 1000).toISOString(), topics: [], legal: null, alsoSeenIn: [], region: "national", sourceId: "x", relevance: 0.5 } as never });
+    }
+    await store.commit(ops);
+    const r = (await (await call(store, env(), "GET", "/api/items?q=90/2026/TT-BGDĐT&limit=100")).json()) as { items: Item[] };
+    expect(r.items[0]?.id).toBe("it005");
   });
 });

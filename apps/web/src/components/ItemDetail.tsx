@@ -1,6 +1,7 @@
 import { type Evidence, formatDateOnly, formatVnDateTime, type LegalEvent } from "@eduintel/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BellRing, Check, ExternalLink, Eye, EyeOff, FileDown, Pin, Sparkles, Star, Upload, X } from "lucide-react";
+import { ArrowLeft, BellRing, Check, ExternalLink, Eye, EyeOff, FileDown, FileText, Pin, Sparkles, Star, Upload, X } from "lucide-react";
+import { PdfViewer } from "./PdfViewer";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, apiRaw, get, post } from "../lib/api";
 import { appNow } from "../lib/clock";
@@ -29,6 +30,7 @@ function Row({ k, v }: { k: string; v: string | null | undefined }) {
 /** Desktop: right-hand panel. Mobile: full-screen dialog. */
 export function ItemDetail({ id, onClose }: { id: string; onClose: () => void }) {
   const qc = useQueryClient();
+  const [viewer, setViewer] = useState(false);
   const q = useQuery({ queryKey: ["item", id], queryFn: () => get<Detail>(`/api/items/${id}`) });
   const closeRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -89,6 +91,11 @@ export function ItemDetail({ id, onClose }: { id: string; onClose: () => void })
             </a>
             {it.legal && it.legal.attachments.length > 0 && (
               <div className="mt-2 flex flex-wrap gap-2" aria-label="Tải văn bản gốc">
+                {it.legal.attachments.some((a) => /\.pdf$/i.test(a.label)) && (
+                  <Button variant="primary" onClick={() => setViewer(true)}>
+                    <FileText size={15} aria-hidden /> Xem PDF
+                  </Button>
+                )}
                 {it.legal.attachments.map((a) => (
                   <a key={a.url} href={a.url} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-line bg-bg px-3 text-sm font-medium hover:border-brand md:min-h-8">
                     <FileDown size={15} aria-hidden /> Tải {/\.pdf$/i.test(a.label) ? "PDF" : /\.docx?$/i.test(a.label) ? "DOCX" : a.label}
@@ -100,6 +107,12 @@ export function ItemDetail({ id, onClose }: { id: string; onClose: () => void })
               <div className="mt-2 text-xs text-muted">
                 Cũng đăng tại: {it.alsoSeenIn.map((a) => <a key={a.url} className="mr-2 text-brand hover:underline" href={a.url} target="_blank" rel="noopener noreferrer nofollow">{a.sourceId}</a>)}
               </div>
+            )}
+            {viewer && it.legal && (
+              <PdfViewer title={it.legal.identity.number ?? it.title} apiPath={`/api/items/${it.id}/file`} fallbackUrl={it.legal.attachments.find((a) => /\.pdf$/i.test(a.label))?.url} onClose={() => setViewer(false)} />
+            )}
+            {it.sourceId.startsWith("dongnai_sgddt") && (
+              <p className="mt-2 text-xs text-muted">Sở GD&ĐT chỉ cho xem tệp trên trang của Sở (chặn tải trực tiếp và chặn nhúng) — bấm “Mở trang văn bản”.</p>
             )}
             {it.excerpt && <p className="mt-3 text-sm">{it.excerpt}</p>}
 

@@ -335,6 +335,24 @@ export const PrivateDocument = z.object({
   number: z.string().max(100).nullable(),
   signatory: z.string().max(200).nullable(),
   issuedDate: nDate,
+  /** Trích yếu / subject line. */
+  subject: z.string().max(500).nullable().default(null),
+  /** Main deadline the document imposes (date-only, VN). Creates an owner task + reminders. */
+  deadline: nDate.default(null),
+  notes: z.string().max(4000).nullable().default(null),
+  /** Last AI extraction (suggestions; the owner applies them). */
+  extraction: z
+    .object({
+      model: z.string(),
+      createdAt: instant,
+      quoteCheck: z.literal("not_verifiable_file"),
+      fields: z.object({ number: z.string().nullable(), issuer: z.string().nullable(), signatory: z.string().nullable(), issuedDate: nDate, subject: z.string().nullable() }),
+      summary: z.array(z.string()),
+      deadlines: z.array(z.object({ date: dateOnly, task: z.string(), quote: z.string().nullable() })),
+      recipients: z.array(z.string()),
+    })
+    .nullable()
+    .default(null),
   uploadState: z.enum(["pending", "uploading", "stored", "failed"]),
   ocrState: z.enum(["not_needed", "unavailable", "pending", "done", "failed"]),
   archived: z.boolean(),

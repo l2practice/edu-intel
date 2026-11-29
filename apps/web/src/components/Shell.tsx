@@ -26,7 +26,6 @@ export interface NavSection {
 
 export const NAV: NavSection[] = [
   { label: "Glance", icon: I(Sparkles), to: "/" },
-  { label: "Dashboard", icon: I(LayoutDashboard), to: "/dashboard" },
   {
     label: "Tin & chính sách", icon: I(Newspaper), to: "/tin-giao-duc",
     children: [
@@ -56,8 +55,9 @@ export const NAV: NavSection[] = [
     ],
   },
   {
-    label: "Hệ thống", icon: I(Settings), to: "/nguon",
+    label: "Hệ thống", icon: I(Settings), to: "/dashboard",
     children: [
+      { to: "/dashboard", label: "Dashboard" },
       { to: "/nguon", label: "Nguồn" },
       { to: "/suc-khoe-nguon", label: "Sức khỏe nguồn" },
       { to: "/ai-han-muc", label: "AI & hạn mức" },

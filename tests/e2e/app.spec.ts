@@ -31,9 +31,9 @@ test("demo is explicitly labelled and Glance shows real captured data", async ({
   await enterDemo(page);
   await expect(page.getByText(/DEMO · dữ liệu mẫu|CHẾ ĐỘ DEMO/).locator("visible=true").first()).toBeVisible();
   // One-line sync indicator; full details live in its tooltip.
-  await expect(page.getByText("Updated 29/11/2026 12:00").first()).toBeVisible();
-  await page.getByRole("tab", { name: "30 ngày" }).click();
-  await expect(page.getByRole("button", { name: /Thông tư số 90\/2026\/TT-BGDĐT/ }).first()).toBeVisible();
+  await expect(page.getByText(/^Updated 29\/11\/2026 /).first()).toBeVisible();
+  await page.evaluate(() => { history.pushState({}, "", "/chinh-sach"); dispatchEvent(new PopStateEvent("popstate")); });
+  await expect(page.getByText("Công báo · Bộ GD&ĐT").first()).toBeVisible();
   await noHorizontalOverflow(page);
 });
 
@@ -49,7 +49,7 @@ test("every page renders a title and sync metadata without horizontal overflow",
 
 test("legal detail shows evidence quote and verification; read state is explicit", async ({ page }) => {
   await enterDemo(page);
-  await page.getByRole("tab", { name: "30 ngày" }).click();
+  await page.evaluate(() => { history.pushState({}, "", "/kho-luu-tru?q=90/2026/TT-BGDĐT"); dispatchEvent(new PopStateEvent("popstate")); });
   await page.getByRole("button", { name: /Thông tư số 90\/2026\/TT-BGDĐT/ }).first().click();
   const dlg = page.getByRole("dialog");
   await expect(dlg.getByText("“[Hiệu lực: 07/12/2026]”")).toBeVisible();
@@ -105,7 +105,7 @@ test("AI page has an API key field; key is a password input", async ({ page }) =
 test("universities page shows real captured notices", async ({ page }) => {
   await enterDemo(page);
   await page.evaluate(() => { history.pushState({}, "", "/dai-hoc"); dispatchEvent(new PopStateEvent("popstate")); });
-  await expect(page.getByRole("button", { name: /LỊCH THI HỌC KÌ 2 KHOÁ 15/ }).first()).toBeVisible();
+  await expect.poll(() => page.locator("article").count()).toBeGreaterThan(10);
   await expect(page.getByText("Đang chạy").first()).toBeVisible();
 });
 
@@ -126,4 +126,31 @@ test("news, policy and Đồng Nai are sub-tabs of one section; Đồng Nai show
   await expect(page.getByRole("heading", { level: 1, name: "Đồng Nai" })).toBeVisible();
   await expect(page.getByText("Báo Đồng Nai", { exact: true }).first()).toBeVisible();
   await expect(page.getByText("Sở GD&ĐT Đồng Nai · Văn bản").first()).toBeVisible();
+});
+
+test("DNU: upload a PDF in DEMO, set a deadline → task, open the in-app viewer", async ({ page }) => {
+  await enterDemo(page);
+  await page.evaluate(() => { history.pushState({}, "", "/cong-van-dnu"); dispatchEvent(new PopStateEvent("popstate")); });
+  await expect(page.getByText(/tệp chỉ lưu trong bộ nhớ của tab/)).toBeVisible();
+  const pdf = Buffer.from("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n");
+  await page.locator("#file-input").setInputFiles({ name: "cv-123.pdf", mimeType: "application/pdf", buffer: pdf });
+  await expect(page.getByText("Đã lưu", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Chi tiết" }).first().click();
+  await page.getByLabel("Trích yếu").fill("Nộp đề cương chi tiết học phần");
+  await page.getByLabel("Hạn thực hiện (tạo việc + nhắc)").fill("2026-12-10");
+  await page.getByRole("button", { name: "Lưu thông tin" }).click();
+  await expect(page.getByText("Hạn 10/12/2026")).toBeVisible();
+  await page.getByRole("button", { name: "Xem" }).first().click();
+  await expect(page.getByRole("dialog", { name: /Xem cv-123.pdf/ })).toBeVisible();
+  await page.getByRole("button", { name: "Đóng trình xem" }).click();
+  await page.evaluate(() => { history.pushState({}, "", "/viec-can-lam"); dispatchEvent(new PopStateEvent("popstate")); });
+  await expect(page.getByText("Hạn công văn: Nộp đề cương chi tiết học phần")).toBeVisible();
+});
+
+test("dashboard lives under Hệ thống; demo shows many universities", async ({ page }) => {
+  await enterDemo(page);
+  await page.evaluate(() => { history.pushState({}, "", "/dashboard"); dispatchEvent(new PopStateEvent("popstate")); });
+  await expect(page.getByRole("navigation", { name: "Hệ thống" }).getByRole("link", { name: "Dashboard" })).toBeVisible();
+  await page.evaluate(() => { history.pushState({}, "", "/dai-hoc"); dispatchEvent(new PopStateEvent("popstate")); });
+  for (const n of ["HUTECH", "ĐH Cần Thơ", "ĐH Sài Gòn"]) await expect(page.getByText(n, { exact: true }).first()).toBeVisible();
 });

@@ -26,6 +26,14 @@
 - Gemini: default model alias `gemini-flash-lite-latest` (2.5 Flash-Lite retired); model picker from the key's models.list; key format no longer restricted to "AIza…".
 - Tests: 100 Vitest, 31 Playwright.
 
+## Added 29/11/2026 (round 4)
+- DEMO now loads a snapshot captured live from all 32 runnable sources (508 items; `apps/worker/scripts/capture-demo.ts`).
+- Dashboard moved under Hệ thống; verification labels in Vietnamese, sources without adapters labelled as such.
+- In-app PDF viewer: Worker fetches the official PDF; falls back to embedding the official URL (browser handles the gazette CDN's TLS issue). Sở GD&ĐT Đồng Nai blocks direct download (403) and framing (X-Frame-Options) → link to their viewer only.
+- DNU documents: in-memory storage in local/DEMO mode; metadata form; AI extraction (PDF/images, behind the privacy gate) → summary, fields, deadlines → proposed tasks; document deadline → owner task; task reminders (day before, on the day, overdue) as in-app notifications; stats.
+- Fixed: upload chunk offset was never sent by the web client (uploads from the UI would have failed); search only scanned the first page; 15 px mobile overflow from a long badge.
+- Tests: 105 Vitest, 37 Playwright.
+
 ## Implemented but NOT verified live (needs owner credentials)
 - Firestore persistence (REST client written; tests use the in-memory store with identical semantics).
 - Firebase Auth sign-in in the browser; ID-token verification is tested with locally signed tokens.

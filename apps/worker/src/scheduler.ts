@@ -9,6 +9,8 @@ import {
   type ReminderRule,
   type Source,
   type SourceState,
+  type Task,
+  addDays,
   supersededReminders,
   vnDateOf,
 } from "@eduintel/shared";
@@ -126,7 +128,27 @@ export async function deliverReminders(store: DocStore, uid: string, now: Date):
   }
   for (const id of superseded) ops.push({ type: "merge", col: COL.reminders(uid), id, data: { status: "cancelled" } });
   if (ops.length) await store.commit(ops);
-  return due.length;
+  return due.length + (await deliverTaskReminders(store, uid, now));
+}
+
+/**
+ * Task deadlines (incl. DNU document deadlines): one in-app notification 1 day before and one on
+ * the day, keyed task+date+kind so each fires once. Overdue open tasks get a single overdue note.
+ */
+export async function deliverTaskReminders(store: DocStore, uid: string, now: Date): Promise<number> {
+  const today = vnDateOf(now);
+  const tasks = await store.query<Task>(COL.tasks(uid), { where: [["dueDate", "<=", addDays(today, 1)]], limit: 200 });
+  let n = 0;
+  for (const t of tasks) {
+    if ((t.status !== "todo" && t.status !== "in_progress") || !t.dueDate) continue;
+    if (t.snoozedUntil && Date.parse(t.snoozedUntil) > now.getTime()) continue;
+    const kind = t.dueDate === today ? "today" : t.dueDate > today ? "tomorrow" : "overdue";
+    const id = `task_${t.id}_${t.dueDate}_${kind}`.replace(/[^A-Za-z0-9_-]/g, "-");
+    const title = kind === "today" ? `Hôm nay đến hạn: ${t.title}` : kind === "tomorrow" ? `Ngày mai đến hạn: ${t.title}` : `Quá hạn (${t.dueDate.split("-").reverse().join("/")}): ${t.title}`;
+    const note: Notification = { id, uid, createdAt: now.toISOString(), title: title.slice(0, 200), body: (t.notes ?? "").slice(0, 1000), itemId: null, reminderId: null, readAt: null };
+    if (await store.createIfAbsent(COL.notifications(uid), id, note as unknown as Record<string, unknown>)) n++;
+  }
+  return n;
 }
 
 export interface CronReport {
