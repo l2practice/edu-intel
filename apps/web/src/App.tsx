@@ -59,7 +59,7 @@ export function App() {
     queryClient.clear();
     clearTransport();
     setFrozenNow(null);
-    window.location.href = "/";
+    window.location.href = import.meta.env.BASE_URL;
   };
 
   useEffect(() => {
@@ -125,7 +125,7 @@ export function App() {
 
   return (
     <QueryClientProvider client={queryClient}>
-      <BrowserRouter>
+      <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, "") || "/"}>
         <Shell user={phase.user} onSignOut={phase.demo ? exitDemo : signOut}>
           <Routes>
             <Route path="/" element={<GlancePage />} />
