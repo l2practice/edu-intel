@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { type Item, type PrivateDocument, SEED_SOURCES, type Source } from "@eduintel/shared";
+import { type Item, type LegalEvent, type PrivateDocument, SEED_SOURCES, type Source } from "@eduintel/shared";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { dispatch } from "./api";
@@ -305,7 +305,7 @@ describe("Gemini pipeline", () => {
     const fetchSpy = vi.fn();
     const r = await analyzeItems(new MemoryStore(), env(), [item], { now: NOW, uid: "owner-1", fetchImpl: fetchSpy as unknown as typeof fetch });
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(r.stoppedReason).toMatch(/GEMINI_ENABLED/);
+    expect(r.stoppedReason).toMatch(/AI đang tắt/);
   });
 });
 
@@ -342,5 +342,123 @@ describe("Google Drive OAuth", () => {
 
   it("delete requires explicit confirmation", async () => {
     await expect(call(new MemoryStore(), e, "DELETE", "/api/docs/doc1")).rejects.toMatchObject({ code: "confirmation_required" });
+  });
+});
+
+describe("AI settings from the UI", () => {
+  const KEY = "AIzaSyTESTKEY0123456789abcdefghijklmn";
+  it("stores the key encrypted, never returns it, and uses it for calls", async () => {
+    const store = new MemoryStore();
+    const e = env({ ENVIRONMENT: "production", DEV_AUTH_BYPASS: undefined, TOKEN_ENC_KEY: ENC_KEY, GEMINI_ENABLED: "false" });
+    const { saveAiSettings, resolveAi } = await import("./gemini");
+    await saveAiSettings(store, e, { apiKey: KEY, enabled: true }, NOW);
+    const raw = JSON.stringify(store.dump());
+    expect(raw).not.toContain(KEY);
+    const cfg = await resolveAi(store, e);
+    expect(cfg).toMatchObject({ ok: true, keySource: "stored", keyLast4: "klmn" });
+    await saveAiSettings(store, e, { apiKey: null }, NOW);
+    expect((await resolveAi(store, e)).ok).toBe(false);
+  });
+  it("refuses to store a key without TOKEN_ENC_KEY outside local mode", async () => {
+    const { saveAiSettings } = await import("./gemini");
+    await expect(saveAiSettings(new MemoryStore(), env({ ENVIRONMENT: "production" }), { apiKey: KEY }, NOW)).rejects.toMatchObject({ code: "no_enc_key" });
+  });
+  it("Worker secret wins over the stored key; usage response never contains the key", async () => {
+    const store = new MemoryStore();
+    const e = env({ GEMINI_API_KEY: "AIzaSyWORKERSECRET000000000000000000wxyz" });
+    await call(store, e, "PUT", "/api/ai/settings", { apiKey: KEY, enabled: true });
+    const u = await (await call(store, e, "GET", "/api/ai/usage")).text();
+    expect(u).not.toContain(KEY);
+    expect(u).not.toContain("WORKERSECRET");
+    expect(JSON.parse(u)).toMatchObject({ configured: true, keySource: "worker_secret", keyLast4: "wxyz" });
+  });
+});
+
+describe("PDF summary", () => {
+  const pdf = new TextEncoder().encode("%PDF-1.7 fake test pdf content");
+  const legal: Item = {
+    v: 1, id: "itL", kind: "legal", sourceId: "congbao_bgddt", alsoSeenIn: [], canonicalUrl: "https://congbao.chinhphu.vn/van-ban/x.htm", title: "Thông tư 90/2026/TT-BGDĐT",
+    excerpt: null, author: null, contentHash: "h", visibility: "public", region: "national", topics: [], relevance: 0.5, publishedAt: null, collectedAt: NOW.toISOString(), lastCheckedAt: null,
+    lastChangedAt: null, aiAnalyzedAt: null, version: 1, analysisId: null,
+    legal: { identity: { issuer: null, issuerCode: null, number: "90/2026/TT-BGDĐT", docType: null, docTypeCode: null, issuedDate: null }, gazette: null, effectiveDate: null, effectiveDateStatus: "unverified", status: "unknown", statusVerification: "unverified", jurisdiction: "national", attachments: [{ label: "TT.pdf", url: "https://g7.cdnchinhphu.vn/api/download/stream?Url=x&file_name=TT.pdf" }] },
+  };
+  const on = env({ GEMINI_ENABLED: "true", GEMINI_API_KEY: "AIzaSyTESTKEY0123456789abcdefghijklmn" });
+  it("TLS failure on the official CDN asks the owner to upload instead (no TLS bypass)", async () => {
+    const store = new MemoryStore();
+    await store.commit([{ type: "set", col: COL.items, id: legal.id, data: legal as never }]);
+    const f = (async () => { const e = new Error("fetch failed") as Error & { cause?: unknown }; e.cause = { code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE" }; throw e; }) as unknown as typeof fetch;
+    const r = (await (await call(store, on, "POST", "/api/ai/analyze-pdf/itL", undefined, f)).json()) as { ok: boolean; needUpload: boolean; message: string };
+    expect(r).toMatchObject({ ok: false, needUpload: true });
+    expect(r.message).toMatch(/TLS/);
+  });
+  it("uploaded PDF: sends inline PDF, stores analysis flagged not-verifiable, dates need review", async () => {
+    const store = new MemoryStore();
+    await store.commit([{ type: "set", col: COL.items, id: legal.id, data: legal as never }]);
+    const { analyzePdf } = await import("./gemini");
+    let sentPdf = false;
+    const { f } = mockFetch({
+      "https://generativelanguage.googleapis.com/": async (req) => {
+        const b = JSON.parse(await req.text());
+        sentPdf = b.contents[0].parts[0].inlineData.mimeType === "application/pdf";
+        return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ analyses: [{ itemId: "itL", summary: [{ text: "Quy định chế độ làm việc", evidence: [{ sourceId: "itL", quote: "quy định chế độ làm việc của nhân sự" }] }, { text: "Bịa nguồn", evidence: [{ sourceId: "other", quote: "xyz abc" }] }], relevance: { level: "high", reason: "ĐH" }, timeline: [{ kind: "effective", date: "2026-12-07", evidence: { sourceId: "itL", quote: "có hiệu lực từ ngày 07 tháng 12 năm 2026" } }, { kind: "effective", date: "2026-12-08", evidence: { sourceId: "itL", quote: "có hiệu lực từ ngày 07 tháng 12 năm 2026" } }] }] }) }] } }] }));
+      },
+    });
+    const r = await analyzePdf(store, on, legal, pdf, { now: NOW, uid: "owner-1", fetchImpl: f });
+    expect(sentPdf).toBe(true);
+    expect(r.ok).toBe(true);
+    const a = Object.values(store.dump()[COL.analyses]!)[0] as { quoteCheck: string; output: { summary: unknown[]; timeline: unknown[] } };
+    expect(a.quoteCheck).toBe("not_verifiable_pdf");
+    expect(a.output.summary.length).toBe(1); // foreign sourceId dropped
+    expect(a.output.timeline.length).toBe(1); // date not in its quote dropped
+    const ev = Object.values(store.dump()[COL.legalEvents]!) as LegalEvent[];
+    expect(ev.every((x) => x.verification === "ai_extracted" && x.needsOwnerReview)).toBe(true);
+    // Same PDF again → cache, no second model call.
+    const r2 = await analyzePdf(store, on, legal, pdf, { now: NOW, uid: "owner-1", fetchImpl: f });
+    expect(r2.message).toMatch(/dùng lại/);
+  });
+  it("rejects non-PDF uploads", async () => {
+    const { analyzePdf } = await import("./gemini");
+    const r = await analyzePdf(new MemoryStore(), on, legal, new TextEncoder().encode("MZ executable"), { now: NOW, uid: "owner-1" });
+    expect(r).toMatchObject({ ok: false, message: "Tệp không phải PDF" });
+  });
+});
+
+describe("daily digest", () => {
+  it("lists documents effective today, new items, and requires the digest secret", async () => {
+    const store = new MemoryStore();
+    const s = src("congbao_bgddt");
+    await runSource(store, s, emptyState(s.id), { now: NOW, runner: "local_cli", rule: null, body: fx("congbao-bgddt.html") });
+    const day = new Date("2026-12-07T01:00:00Z"); // 08:00 VN on TT90's effective date
+    const { buildDigest } = await import("./digest");
+    const d = await buildDigest(store, env(), day, "https://app.example");
+    expect(d.date).toBe("2026-12-07");
+    expect(d.counts.effectiveToday).toBe(1);
+    expect(d.html).toContain("90/2026/TT-BGDĐT");
+    expect(d.subject).toMatch(/^\[EduIntel\] 07\/12\/2026: 1 có hiệu lực/);
+    expect(d.html).not.toMatch(/<script/i);
+    const e = env({ DIGEST_SECRET: "digest-secret-value" });
+    await expect(call(store, e, "GET", "/api/digest/daily", undefined, undefined, { Authorization: "Bearer wrong" })).rejects.toMatchObject({ status: 401 });
+    const ok = await call(store, e, "GET", "/api/digest/daily", undefined, undefined, { Authorization: "Bearer digest-secret-value" });
+    expect(ok.status).toBe(200);
+  });
+  it("escapes titles (no HTML injection from sources)", async () => {
+    const store = new MemoryStore();
+    const s = src("tuoitre_giaoduc");
+    await runSource(store, s, emptyState(s.id), { now: NOW, runner: "local_cli", rule: null, body: `<rss><channel><item><title>Đại học &lt;img src=x onerror=alert(1)&gt; sư phạm tiếng Anh</title><link>https://tuoitre.vn/a.htm</link></item></channel></rss>` });
+    const { buildDigest } = await import("./digest");
+    const d = await buildDigest(store, env(), new Date(NOW.getTime() + 60_000), null);
+    expect(d.html).not.toContain("<img src=x");
+    expect(d.html).toContain("&lt;img src=x");
+  });
+});
+
+describe("university sources", () => {
+  it("html_list source ingests university notices", async () => {
+    const store = new MemoryStore();
+    const s = src("uni_tvu");
+    const r = await runSource(store, s, emptyState(s.id), { now: NOW, runner: "local_cli", rule: null, body: fx("tvu-home.html") });
+    expect(r.check.outcome).toBe("ok");
+    const items = Object.values(store.dump()[COL.items]!) as Item[];
+    expect(items.every((i) => i.kind === "university_notice" && i.region === "mekong")).toBe(true);
   });
 });

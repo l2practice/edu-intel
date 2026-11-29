@@ -28,6 +28,8 @@ export interface Env {
   TOKEN_ENC_KEY?: string;
   /** HMAC secret shared with the optional Python collector. */
   COLLECTOR_SECRET?: string;
+  /** Bearer secret for /api/digest/daily (same value stored in the Apps Script properties). */
+  DIGEST_SECRET?: string;
   /** Local only: bypass Firebase auth. Refused unless ENVIRONMENT === "local". */
   DEV_AUTH_BYPASS?: string;
 }

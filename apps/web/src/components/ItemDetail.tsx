@@ -1,8 +1,8 @@
 import { type Evidence, formatDateOnly, formatVnDateTime, type LegalEvent } from "@eduintel/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BellRing, Check, ExternalLink, Eye, EyeOff, Pin, Star, X } from "lucide-react";
-import { useEffect, useRef } from "react";
-import { get, post } from "../lib/api";
+import { ArrowLeft, BellRing, Check, ExternalLink, Eye, EyeOff, FileDown, Pin, Sparkles, Star, Upload, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ApiError, apiRaw, get, post } from "../lib/api";
 import { appNow } from "../lib/clock";
 import { Badge, Button, cx, ErrorState, EvidenceLink, type ItemView, LegalStatusBadge, Skeleton, SourceBadge } from "./ui";
 
@@ -11,7 +11,7 @@ interface Detail {
   evidence: Evidence[];
   events: LegalEvent[];
   versions: { id: string; version: number; capturedAt: string; diffSummary: string | null }[];
-  analysis: null | { model: string; createdAt: string; droppedClaims: number; output: { summary: { text: string; evidence: { sourceId: string; quote: string }[] }[]; relevance: { level: string; reason: string }; affectedAudience: string[]; proposedActions: { title: string }[]; insufficientEvidence: boolean } };
+  analysis: null | { model: string; createdAt: string; droppedClaims: number; quoteCheck?: string; output: { summary: { text: string; evidence: { sourceId: string; quote: string }[] }[]; relevance: { level: string; reason: string }; affectedAudience: string[]; proposedActions: { title: string }[]; insufficientEvidence: boolean } };
 }
 
 const EVENT_LABEL: Record<string, string> = { issued: "Ban hành", published: "Đăng Công báo", effective: "Có hiệu lực", provision_effective: "Hiệu lực điều khoản", transitional_deadline: "Hạn chuyển tiếp", report_deadline: "Hạn báo cáo", expiry: "Hết hiệu lực", repeal: "Bãi bỏ", replacement: "Thay thế" };
@@ -85,8 +85,17 @@ export function ItemDetail({ id, onClose }: { id: string; onClose: () => void })
             </div>
             <h2 id="detail-title" className="text-lg font-semibold leading-snug text-navy">{it.title}</h2>
             <a href={it.canonicalUrl} target="_blank" rel="noopener noreferrer nofollow" className="mt-1 inline-flex items-center gap-1 text-sm text-brand hover:underline">
-              Mở văn bản gốc <ExternalLink size={13} aria-hidden />
+              Mở trang văn bản <ExternalLink size={13} aria-hidden />
             </a>
+            {it.legal && it.legal.attachments.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-2" aria-label="Tải văn bản gốc">
+                {it.legal.attachments.map((a) => (
+                  <a key={a.url} href={a.url} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-line bg-bg px-3 text-sm font-medium hover:border-brand md:min-h-8">
+                    <FileDown size={15} aria-hidden /> Tải {/\.pdf$/i.test(a.label) ? "PDF" : /\.docx?$/i.test(a.label) ? "DOCX" : a.label}
+                  </a>
+                ))}
+              </div>
+            )}
             {it.alsoSeenIn.length > 0 && (
               <div className="mt-2 text-xs text-muted">
                 Cũng đăng tại: {it.alsoSeenIn.map((a) => <a key={a.url} className="mr-2 text-brand hover:underline" href={a.url} target="_blank" rel="noopener noreferrer nofollow">{a.sourceId}</a>)}
@@ -105,11 +114,6 @@ export function ItemDetail({ id, onClose }: { id: string; onClose: () => void })
                   <Row k="Công báo" v={it.legal.gazette ? `Số ${it.legal.gazette.issue ?? "?"} · ${formatDateOnly(it.legal.gazette.date)}` : null} />
                   <Row k="Ngày hiệu lực" v={it.legal.effectiveDate ? `${formatDateOnly(it.legal.effectiveDate)} (${VERIF[it.legal.effectiveDateStatus]?.[0] ?? it.legal.effectiveDateStatus})` : null} />
                 </dl>
-                {it.legal.attachments.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {it.legal.attachments.map((a) => <a key={a.url} href={a.url} target="_blank" rel="noopener noreferrer nofollow" className="text-xs text-brand hover:underline">{a.label}</a>)}
-                  </div>
-                )}
               </section>
             )}
 
@@ -149,8 +153,10 @@ export function ItemDetail({ id, onClose }: { id: string; onClose: () => void })
 
             <section className="mt-4" aria-labelledby="sec-ai">
               <h3 id="sec-ai" className="mb-1 text-sm font-semibold">Phân tích AI</h3>
+              {it.kind === "legal" && <PdfAi itemId={it.id} hasPdf={!!it.legal?.attachments.some((a) => /\.pdf$/i.test(a.label))} />}
               {d.analysis ? (
                 <div className="grid gap-2 text-sm">
+                  {d.analysis.quoteCheck === "not_verifiable_pdf" && <Badge tone="warn">AI đọc từ PDF — trích dẫn chưa được đối chiếu tự động, hãy kiểm tra lại trong văn bản</Badge>}
                   {d.analysis.output.insufficientEvidence && <Badge tone="warn">Không đủ căn cứ cho một số ý — đã lược bỏ {d.analysis.droppedClaims} ý không kiểm chứng được</Badge>}
                   <ul className="list-disc pl-5">
                     {d.analysis.output.summary.map((s, i) => (
@@ -186,6 +192,54 @@ export function ItemDetail({ id, onClose }: { id: string; onClose: () => void })
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+interface PdfResult {
+  ok: boolean;
+  message: string;
+  needUpload?: boolean;
+}
+
+/** "AI tóm tắt PDF": the server fetches the official PDF; if it can't, the owner uploads it. */
+function PdfAi({ itemId, hasPdf }: { itemId: string; hasPdf: boolean }) {
+  const qc = useQueryClient();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [needUpload, setNeedUpload] = useState(!hasPdf);
+  const run = useMutation({
+    mutationFn: async (file?: File) => {
+      if (!file) return post<PdfResult>(`/api/ai/analyze-pdf/${itemId}`);
+      const r = await apiRaw("POST", `/api/ai/analyze-pdf/${itemId}`, file);
+      const j = (await r.json()) as PdfResult & { message?: string };
+      if (!r.ok) throw new ApiError(r.status, "pdf", j.message ?? `HTTP ${r.status}`);
+      return j;
+    },
+    onSuccess: (r) => {
+      if (r.needUpload) setNeedUpload(true);
+      void qc.invalidateQueries({ queryKey: ["item", itemId] });
+    },
+  });
+  return (
+    <div className="mb-3 rounded-lg border border-dashed border-line p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        {hasPdf && (
+          <Button onClick={() => run.mutate(undefined)} disabled={run.isPending}>
+            <Sparkles size={14} aria-hidden /> {run.isPending ? "AI đang đọc PDF…" : "AI tóm tắt PDF"}
+          </Button>
+        )}
+        {needUpload && (
+          <>
+            <input ref={fileRef} type="file" accept="application/pdf,.pdf" className="sr-only" id={`pdf-${itemId}`} onChange={(e) => { const f = e.target.files?.[0]; if (f) run.mutate(f); e.target.value = ""; }} />
+            <Button variant={hasPdf ? "ghost" : "secondary"} onClick={() => fileRef.current?.click()} disabled={run.isPending}>
+              <Upload size={14} aria-hidden /> Chọn tệp PDF để AI đọc
+            </Button>
+          </>
+        )}
+      </div>
+      {run.data && <p className={`mt-2 text-sm ${run.data.ok ? "text-ok" : "text-warn"}`}>{run.data.message}</p>}
+      {run.isError && <p className="mt-2 text-sm text-bad">{run.error instanceof ApiError ? run.error.message : "Lỗi"}</p>}
+      <p className="mt-1 text-xs text-muted">Văn bản công khai; dùng hạn mức Gemini (~1 lần gọi). Mốc thời gian AI đọc được cần bạn xác nhận trước khi nhắc hạn.</p>
     </div>
   );
 }

@@ -42,6 +42,8 @@ export const Source = z.object({
   relevanceFilter: z.boolean().default(true),
   /** Who fetches it: the Worker cron, or the optional Python collector (CPU-heavy/slow hosts). */
   runner: z.enum(["worker", "collector"]).default("worker"),
+  /** html_list adapter config: article link regex + optional item-card marker. */
+  listConfig: z.object({ linkPattern: z.string().min(1).max(300), itemMarker: z.string().max(200).nullable().optional() }).nullable().default(null),
   notes: z.string().max(1000).nullable().default(null),
 });
 export type Source = z.infer<typeof Source>;

@@ -27,6 +27,7 @@ import {
   parseDocNumber,
   parseFeed,
   parseFeedDate,
+  parseHtmlList,
   planReminders,
   quotaWindow,
   reminderKey,
@@ -173,6 +174,9 @@ describe("Công báo adapter on live-captured fixture", () => {
     expect(e.title).toMatch(/^Thông tư số 90\/2026\/TT-BGDĐT/);
     expect(e.evidence.find((x) => x.field === "effectiveDate")?.quote).toBe("[Hiệu lực: 07/12/2026]");
     expect(e.evidence.find((x) => x.field === "issuedDate")?.quote).toBe("[Ban hành: 22/10/2026]");
+    // Direct official download links are kept (PDF + DOCX) so the owner can open the file at once.
+    expect(e.attachments.map((a) => a.label).sort()).toEqual(["TT-BGDĐT.docx", "TT-BGDĐT.pdf"]);
+    expect(e.attachments.every((a) => a.url.startsWith("https://g7.cdnchinhphu.vn/api/download/stream?"))).toBe(true);
   });
   it("finds Thông tư 83 (Chuẩn cơ sở giáo dục đại học)", () => {
     const e = entries.find((x) => x.number === "83/2026/TT-BGDĐT");
@@ -180,6 +184,27 @@ describe("Công báo adapter on live-captured fixture", () => {
   });
   it("returns [] for a changed layout instead of garbage", () => {
     expect(parseCongbaoList("<div class='new-layout'>…</div>", "https://congbao.chinhphu.vn/")).toEqual([]);
+  });
+});
+
+describe("html_list adapter on live-captured university pages", () => {
+  it("DNU (item cards with dates)", () => {
+    const r = parseHtmlList(fx("dnu-tin-tuc-nn.html"), "https://dnpu.edu.vn/tin-tuc-nn", ["dnpu.edu.vn"], { linkPattern: "^[a-z0-9-]+$", itemMarker: 'class="news-box' });
+    expect(r.length).toBeGreaterThanOrEqual(5);
+    expect(r[0]).toMatchObject({ title: "LỊCH THI HỌC KÌ 2 KHOÁ 15 HỆ ĐHCQ NĂM HỌC 2025- 2026", link: "https://dnpu.edu.vn/lich-thi-hoc-ki-2-khoa-15-he-dhcq-nam-hoc-2025-2026", publishedAt: "2026-06-11T03:41:00.000Z" });
+  });
+  it("TVU (link pattern only, unknown date stays null)", () => {
+    const r = parseHtmlList(fx("tvu-home.html"), "https://www.tvu.edu.vn/", ["tvu.edu.vn"], { linkPattern: "^/tin/[a-z0-9-]+" });
+    expect(r.length).toBeGreaterThan(10);
+    expect(r.every((x) => x.link.startsWith("https://www.tvu.edu.vn/tin/") && x.publishedAt === null)).toBe(true);
+  });
+  it("bad pattern or changed layout yields [] (never garbage)", () => {
+    expect(parseHtmlList("<a href='/x'>x</a>", "https://a.vn/", ["a.vn"], { linkPattern: "(" })).toEqual([]);
+    expect(parseHtmlList("<div>redesign</div>", "https://a.vn/", ["a.vn"], { linkPattern: "^/tin/" })).toEqual([]);
+  });
+  it("off-site links are dropped", () => {
+    const r = parseHtmlList('<a href="https://evil.example/tin/abc-def-ghi-jkl-mno">Một tiêu đề đủ dài để được tính là tin</a>', "https://www.tvu.edu.vn/", ["tvu.edu.vn"], { linkPattern: "/tin/" });
+    expect(r).toEqual([]);
   });
 });
 

@@ -34,16 +34,19 @@ import {
   validateUpload,
   vnDateOf,
   addDays,
+  CONGBAO_ATTACHMENT_HOSTS,
 } from "@eduintel/shared";
 import { z } from "zod";
 import { requireOwner } from "./auth";
-import { hmacVerify } from "./crypto";
+import { hmacSign, hmacVerify } from "./crypto";
+import { buildDigest } from "./digest";
 import * as drive from "./drive";
 import type { Env } from "./env";
-import { aiConfigured, analyzeItems, quotaPolicy, sourceDocFor, validateModel } from "./gemini";
+import { analyzeItems, analyzePdf, quotaPolicy, resolveAi, saveAiSettings, sourceDocFor, validateModel } from "./gemini";
+import { safeFetchPdf } from "./fetcher";
 import { HttpError, json, readJson } from "./http";
 import { emptyState } from "./ingest";
-import { loadPrefs, loadSources, processSource, ruleFromPrefs, sourceSync, SUPPORTED_ADAPTERS } from "./scheduler";
+import { adapterSupported, loadPrefs, loadSources, processSource, ruleFromPrefs, sourceSync } from "./scheduler";
 import { COL, type DocStore, type WriteOp } from "./store/types";
 
 export interface Ctx {
@@ -105,14 +108,14 @@ const SCOPE_FILTERS: Record<string, (s: Source) => boolean> = {
 
 async function scopeStatuses(c: Ctx): Promise<Record<string, SyncStatus>> {
   const { sources, states } = await loadSources(c.store);
-  const enabled = sources.filter((s) => s.enabled && SUPPORTED_ADAPTERS.includes(s.adapter));
+  const enabled = sources.filter((s) => s.enabled && adapterSupported(s));
   const out: Record<string, SyncStatus> = {};
   for (const [scope, f] of Object.entries(SCOPE_FILTERS)) {
     out[scope] = aggregateSync(scope as SyncStatus["scope"], enabled.filter(f).map((s) => sourceSync(s, states.get(s.id), c.now)));
   }
   const pendingAi = (await c.store.query<Item>(COL.items, { where: [["aiAnalyzedAt", "==", null]], limit: 50 })).filter((i) => i.relevance >= 0.3).length;
   const usage = await c.store.get<UsageCounter>(COL.usage, emptyCounter(quotaPolicy(c.env), c.now).id);
-  const cfg = aiConfigured(c.env);
+  const cfg = await resolveAi(c.store, c.env);
   out.ai = {
     scope: "ai",
     state: !cfg.ok ? "never_synced" : usage?.data.blockedUntil && Date.parse(usage.data.blockedUntil) > c.now.getTime() ? "failed" : pendingAi > 0 ? "ai_pending" : "fresh",
@@ -190,7 +193,7 @@ function withRead(i: Item, r: ReadState | undefined) {
 /** Deterministic briefing from validated AI claims (no extra AI call, no unverified text). */
 async function buildBriefing(c: Ctx, items: Item[]) {
   const analysed = items.filter((i) => i.analysisId).sort((a, b) => b.relevance - a.relevance).slice(0, 6);
-  if (!analysed.length) return { generatedAt: c.now.toISOString(), points: [], note: aiConfigured(c.env).ok ? "Chưa có mục nào được AI phân tích trong khoảng thời gian này" : "AI chưa được cấu hình — chỉ hiển thị dữ liệu thu thập" };
+  if (!analysed.length) return { generatedAt: c.now.toISOString(), points: [], note: (await resolveAi(c.store, c.env)).ok ? "Chưa có mục nào được AI phân tích trong khoảng thời gian này" : "AI chưa được cấu hình — chỉ hiển thị dữ liệu thu thập" };
   const analyses = await c.store.getMany<{ output: { summary: { text: string; evidence: { sourceId: string; quote: string }[] }[]; relevance: { level: string } } }>(COL.analyses, analysed.map((i) => i.analysisId!));
   const points = analysed.flatMap((i) => {
     const a = analyses.get(i.analysisId!);
@@ -326,7 +329,7 @@ route("GET", "/api/sources", async (c) => {
   const { sources, states } = await loadSources(c.store);
   return json({
     asOf: c.now.toISOString(),
-    sources: sources.map((s) => ({ ...s, state: states.get(s.id) ?? null, sync: sourceSync(s, states.get(s.id), c.now), adapterSupported: SUPPORTED_ADAPTERS.includes(s.adapter) })),
+    sources: sources.map((s) => ({ ...s, state: states.get(s.id) ?? null, sync: sourceSync(s, states.get(s.id), c.now), adapterSupported: adapterSupported(s) })),
   });
 });
 
@@ -343,7 +346,7 @@ route("POST", "/api/sources/seed", async (c) => {
   return json({ created, total: SEED_SOURCES.length });
 });
 
-const SourcePatch = Source.pick({ name: true, url: true, cadenceMinutes: true, enabled: true, allowedHosts: true, notes: true, relevanceFilter: true, trustTier: true, region: true, runner: true }).partial();
+const SourcePatch = Source.pick({ name: true, url: true, cadenceMinutes: true, enabled: true, allowedHosts: true, notes: true, relevanceFilter: true, trustTier: true, region: true, runner: true, listConfig: true }).partial();
 
 route("PATCH", "/api/sources/:id", async (c, p) => {
   const patch = SourcePatch.parse(await readJson(c.req));
@@ -361,12 +364,12 @@ route("PATCH", "/api/sources/:id", async (c, p) => {
 route("POST", "/api/refresh", async (c) => {
   const b = z.object({ sourceId: z.string().max(64).optional() }).parse(await readJson(c.req));
   const { sources, states } = await loadSources(c.store);
-  const targets = b.sourceId ? sources.filter((s) => s.id === b.sourceId) : sources.filter((s) => s.enabled && SUPPORTED_ADAPTERS.includes(s.adapter));
+  const targets = b.sourceId ? sources.filter((s) => s.id === b.sourceId) : sources.filter((s) => s.enabled && adapterSupported(s));
   if (!targets.length) throw new HttpError(404, "no_source");
   const THROTTLE_MS = 10 * 60_000;
   if (b.sourceId) {
     const s = targets[0]!;
-    if (!SUPPORTED_ADAPTERS.includes(s.adapter)) throw new HttpError(400, "adapter_not_supported", `Adapter ${s.adapter} chưa được hỗ trợ`);
+    if (!adapterSupported(s)) throw new HttpError(400, "adapter_not_supported", `Adapter ${s.adapter} chưa được hỗ trợ`);
     const st = states.get(s.id);
     if (st?.lastAttemptAt && c.now.getTime() - Date.parse(st.lastAttemptAt) < THROTTLE_MS) {
       return json({ queued: false, throttled: true, nextAllowedAt: new Date(Date.parse(st.lastAttemptAt) + THROTTLE_MS).toISOString() }, 429);
@@ -389,7 +392,7 @@ route("POST", "/api/refresh", async (c) => {
 route("POST", "/api/sources/:id/test", async (c, p) => {
   const s = await c.store.get<Source>(COL.sources, p.id!);
   if (!s) throw new HttpError(404, "not_found");
-  if (!SUPPORTED_ADAPTERS.includes(s.data.adapter)) return json({ ok: false, message: `Adapter ${s.data.adapter} chưa được hỗ trợ — chưa thể kiểm tra tự động` });
+  if (!adapterSupported(s.data)) return json({ ok: false, message: `Adapter ${s.data.adapter} chưa được hỗ trợ — chưa thể kiểm tra tự động` });
   const st = (await c.store.get<SourceState>(COL.sourceState, p.id!))?.data;
   const out = await processSource(c.store, c.env, s.data, st, c.now, "worker_manual", undefined, c.fetchImpl);
   return json({ ok: out.check.outcome !== "error", check: out.check });
@@ -446,11 +449,16 @@ route("DELETE", "/api/tasks/:id", async (c, p, uid) => {
 route("GET", "/api/ai/usage", async (c) => {
   const policy = quotaPolicy(c.env);
   const cur = (await c.store.get<UsageCounter>(COL.usage, emptyCounter(policy, c.now).id))?.data ?? emptyCounter(policy, c.now);
-  const cfg = aiConfigured(c.env);
+  const cfg = await resolveAi(c.store, c.env);
   return json({
     configured: cfg.ok,
     reason: cfg.ok ? null : cfg.reason,
-    model: c.env.GEMINI_MODEL,
+    model: cfg.model,
+    enabled: cfg.ok || cfg.enabled,
+    keySource: cfg.keySource,
+    keyLast4: cfg.keyLast4,
+    canStoreKey: !!c.env.TOKEN_ENC_KEY || c.env.ENVIRONMENT === "local",
+    storageNote: c.env.TOKEN_ENC_KEY ? "Khoá được mã hoá AES-GCM trên Worker; không bao giờ gửi lại trình duyệt." : c.env.ENVIRONMENT === "local" ? "Chế độ cục bộ/DEMO: khoá chỉ nằm trong bộ nhớ, mất khi tải lại trang." : "Worker chưa có TOKEN_ENC_KEY — chưa thể lưu khoá từ giao diện.",
     policy,
     window: quotaWindow(policy, c.now),
     usage: cur,
@@ -460,7 +468,41 @@ route("GET", "/api/ai/usage", async (c) => {
   });
 });
 
-route("GET", "/api/ai/models", async (c) => json(await validateModel(c.env, c.fetchImpl)));
+route("GET", "/api/ai/models", async (c) => json(await validateModel(c.store, c.env, c.fetchImpl)));
+
+/**
+ * AI summary of a legal item's official PDF. Body: empty → the Worker downloads the PDF from the
+ * item's attachment link; or raw PDF bytes (Content-Type: application/pdf) uploaded by the owner
+ * when the source server can't be reached server-side.
+ */
+route("POST", "/api/ai/analyze-pdf/:id", async (c, p, uid) => {
+  const it = await c.store.get<Item>(COL.items, p.id!);
+  if (!it) throw new HttpError(404, "not_found");
+  let pdf: Uint8Array;
+  if ((c.req.headers.get("Content-Type") ?? "").startsWith("application/pdf")) {
+    const len = Number(c.req.headers.get("Content-Length") ?? "0");
+    if (len > 15 * 1024 * 1024) throw new HttpError(413, "payload_too_large", "PDF lớn hơn 15 MB");
+    pdf = new Uint8Array(await c.req.arrayBuffer());
+  } else {
+    const att = it.data.legal?.attachments.find((a) => /\.pdf$/i.test(a.label)) ?? it.data.legal?.attachments.find((a) => /pdf/i.test(a.url));
+    if (!att) return json({ ok: false, needUpload: true, message: "Văn bản này chưa có link PDF — hãy chọn tệp PDF để tải lên" });
+    try {
+      pdf = await safeFetchPdf(att.url, { allowedHosts: CONGBAO_ATTACHMENT_HOSTS, fetchImpl: c.fetchImpl });
+    } catch (e) {
+      return json({ ok: false, needUpload: true, message: `Máy chủ không tải được PDF (${e instanceof Error ? e.message : "lỗi"}). Hãy bấm “Tải PDF”, rồi chọn tệp vừa tải để AI đọc.` });
+    }
+  }
+  return json(await analyzePdf(c.store, c.env, it.data, pdf, { now: c.now, uid, fetchImpl: c.fetchImpl }));
+});
+
+/** Owner sets the Gemini key/model/enabled from the UI. The key is write-only. */
+route("PUT", "/api/ai/settings", async (c) => {
+  const b = z.object({ apiKey: z.string().max(200).nullable().optional(), model: z.string().max(80).optional(), enabled: z.boolean().optional() }).parse(await readJson(c.req));
+  await saveAiSettings(c.store, c.env, b, c.now);
+  await c.store.commit([audit("owner", "ai_settings_update", null, Object.keys(b).map((k) => (k === "apiKey" ? (b.apiKey === null ? "apiKey:removed" : "apiKey:set") : k)).join(","), c.now)]);
+  const cfg = await resolveAi(c.store, c.env);
+  return json({ configured: cfg.ok, reason: cfg.ok ? null : cfg.reason, keyLast4: cfg.keyLast4, keySource: cfg.keySource, model: cfg.model });
+});
 
 route("POST", "/api/ai/analyze", async (c, _p, uid) => {
   const b = z.object({ itemIds: z.array(z.string().max(80)).min(1).max(10) }).parse(await readJson(c.req));
@@ -476,7 +518,7 @@ route("POST", "/api/assistant", async (c) => {
   const ranked = keywordRank(b.question, pool.map((i) => ({ ...i, text: `${i.excerpt ?? ""} ${i.legal?.identity.number ?? ""} ${i.topics.join(" ")}` })), 6);
   const docs: AiSourceDoc[] = await Promise.all(ranked.map((i) => sourceDocFor(c.store, i)));
   const retrieved = ranked.map((i) => ({ itemId: i.id, title: i.title, url: i.canonicalUrl }));
-  const cfg = aiConfigured(c.env);
+  const cfg = await resolveAi(c.store, c.env);
   if (!cfg.ok || !docs.length) return json({ mode: "retrieval_only", reason: !cfg.ok ? cfg.reason : "Không tìm thấy tài liệu liên quan", retrieved, answer: null });
   const prompt = buildAssistantPrompt(b.question, docs);
   const policy = quotaPolicy(c.env);
@@ -488,7 +530,7 @@ route("POST", "/api/assistant", async (c) => {
   await c.store.commit([{ type: "set", col: COL.usage, id: next.id, data: next as unknown as Record<string, unknown> }]);
   const r = await (c.fetchImpl ?? fetch)(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent`, {
     method: "POST",
-    headers: { "x-goog-api-key": c.env.GEMINI_API_KEY!, "Content-Type": "application/json" },
+    headers: { "x-goog-api-key": cfg.key, "Content-Type": "application/json" },
     body: JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] }, contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", responseSchema: assistantResponseSchema(), temperature: 0.2, maxOutputTokens: 2048 } }),
   });
   if (!r.ok) return json({ mode: "retrieval_only", reason: r.status === 429 ? "Gemini đang giới hạn tốc độ (429)" : `Gemini lỗi HTTP ${r.status}`, retrieved, answer: null });
@@ -646,6 +688,31 @@ route("DELETE", "/api/docs/:id", async (c, p, uid) => {
   await c.store.commit([{ type: "delete", col: COL.privateDocs(uid), id: p.id! }, audit("owner", "doc_delete", p.id!, "moved to Drive trash", c.now)]);
   return json({ ok: true, note: "Tệp đã được chuyển vào Thùng rác của Google Drive" });
 });
+
+// ───────────────────────── Daily email digest ─────────────────────────
+
+route("GET", "/api/digest/preview", async (c) => json(await buildDigest(c.store, c.env, c.now, c.env.ALLOWED_ORIGIN)));
+
+/**
+ * Called once a day by the owner's Google Apps Script, which emails the result with the owner's
+ * own Gmail (MailApp). Auth: `Authorization: Bearer <DIGEST_SECRET>`, compared in constant time.
+ */
+route(
+  "GET",
+  "/api/digest/daily",
+  async (c) => {
+    if (!c.env.DIGEST_SECRET) throw new HttpError(503, "digest_disabled", "Chưa đặt DIGEST_SECRET trên Worker");
+    const m = /^Bearer (.+)$/.exec(c.req.headers.get("Authorization") ?? "");
+    // HMAC_secret("digest") verified against HMAC_token("digest"): equal only if token == secret;
+    // WebCrypto verify compares in constant time, so the secret can't be probed byte by byte.
+    const ok = !!m && (await hmacVerify(c.env.DIGEST_SECRET, "digest", await hmacSign(m[1]!, "digest")));
+    if (!ok) throw new HttpError(401, "bad_digest_token");
+    const d = await buildDigest(c.store, c.env, c.now, c.env.ALLOWED_ORIGIN);
+    await c.store.commit([audit("system", "digest_built", d.date, JSON.stringify(d.counts).slice(0, 400), c.now)]);
+    return json(d);
+  },
+  "none",
+);
 
 // ───────────────────────── Collector ingest (HMAC) ─────────────────────────
 

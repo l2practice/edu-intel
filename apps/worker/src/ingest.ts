@@ -12,6 +12,7 @@ import {
   legalIdentityKey,
   parseCongbaoList,
   parseFeed,
+  parseHtmlList,
   planReminders,
   RELEVANCE_THRESHOLD,
   type Reminder,
@@ -51,7 +52,7 @@ export function emptyState(sourceId: string): SourceState {
 
 const regionOf = (s: Source): Item["region"] => s.region;
 
-async function newsEntry(source: Source, it: { title: string; link: string; publishedAt: string | null; excerpt: string | null; author: string | null }, now: string): Promise<NormalizedEntry | null> {
+async function newsEntry(source: Source, it: { title: string; link: string; publishedAt: string | null; excerpt: string | null; author: string | null }, now: string, kind: "news" | "university_notice" = "news"): Promise<NormalizedEntry | null> {
   const url = resolveSafeLink(it.link, source.url, source.allowedHosts);
   if (!url) return null; // off-site or unsafe link: dropped, never fetched
   const rel = scoreRelevance(it.title, it.excerpt);
@@ -62,7 +63,7 @@ async function newsEntry(source: Source, it: { title: string; link: string; publ
   const id = await docIdFor("it", canonicalizeUrl(url));
   return {
     item: {
-      v: SCHEMA_VERSION, id, kind: "news", sourceId: source.id, alsoSeenIn: [], canonicalUrl: url, title: it.title.slice(0, 500), excerpt: ex, author: it.author?.slice(0, 200) ?? null,
+      v: SCHEMA_VERSION, id, kind, sourceId: source.id, alsoSeenIn: [], canonicalUrl: url, title: it.title.slice(0, 500), excerpt: ex, author: it.author?.slice(0, 200) ?? null,
       contentHash, visibility: "public", region: regionOf(source), topics: rel.topics, relevance: rel.score, publishedAt: it.publishedAt, collectedAt: now,
       lastCheckedAt: now, lastChangedAt: null, aiAnalyzedAt: null, legal: null, version: 1, analysisId: null,
     },
@@ -137,6 +138,10 @@ async function legalEntry(source: Source, e: CongbaoEntry, now: string): Promise
 }
 
 export function parseBody(source: Source, body: string): { kind: "feed"; items: ReturnType<typeof parseFeed>["items"] } | { kind: "congbao"; items: CongbaoEntry[] } {
+  if (source.adapter === "html_list") {
+    if (!source.listConfig) throw new Error("html_list cần listConfig (linkPattern)");
+    return { kind: "feed", items: parseHtmlList(body, source.url, source.allowedHosts, source.listConfig, MAX_ITEMS_PER_RUN).map((e) => ({ ...e, guid: null, rawDate: null, author: null })) };
+  }
   if (source.adapter === "rss") return { kind: "feed", items: parseFeed(body, MAX_ITEMS_PER_RUN).items };
   if (source.adapter === "congbao_list") return { kind: "congbao", items: parseCongbaoList(body, source.url, MAX_ITEMS_PER_RUN) };
   throw new Error(`adapter ${source.adapter} chưa được hỗ trợ`);
@@ -147,7 +152,7 @@ export async function normalize(source: Source, body: string, now: string): Prom
   const entries: NormalizedEntry[] = [];
   if (p.kind === "feed") {
     for (const it of p.items) {
-      const n = await newsEntry(source, it, now);
+      const n = await newsEntry(source, it, now, source.type === "university" ? "university_notice" : "news");
       if (n) entries.push(n);
     }
   } else {

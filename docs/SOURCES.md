@@ -18,10 +18,37 @@ Live probes from the build environment on **29/11/2026** with User-Agent `EduInt
 | Thanh Niên — Giáo dục | thanhnien.vn/rss/giao-duc.rss | 200, 50 items; 2-digit years; double-encoded entities | `rss` | **Ingested end-to-end** |
 | Giáo dục & Thời đại | giaoducthoidai.vn/rss/home.rss | 200, always gzip; homepage feed | `rss` | Ingested (relevance-filtered) |
 | VnExpress — Giáo dục | vnexpress.net/rss/giao-duc.rss | **404** to bot UA | `rss` | Disabled until owner verifies URL/terms |
-| Trường ĐH Đồng Nai | dnpu.edu.vn | 200 | — | Candidate |
-| ĐH Sư phạm TP.HCM | hcmue.edu.vn | 301 | — | Candidate |
-| ĐH Sài Gòn | sgu.edu.vn | 302 | — | Candidate |
-| USSH, OU, TDMU, Lạc Hồng, Cần Thơ, Đồng Tháp, An Giang, Trà Vinh, Kiên Giang, Bạc Liêu | see `packages/shared/src/sources.ts` | **Not probed** (host not in network allowlist) | — | Candidate; names/URLs/programs need owner verification (note 2025 provincial mergers may have changed some institutions' names/affiliation) |
+| *(universities: see below)* | | | | |
+
+
+### Universities (live-ingested 29/11/2026)
+
+| Trường | List URL | Adapter | Result |
+|---|---|---|---|
+| ĐH Đồng Nai — tin tức | dnpu.edu.vn/tin-tuc | `html_list` (cards + dates) | OK, 9 items (page currently lists older 2025 items) |
+| ĐH Đồng Nai — tin-tuc-nn | dnpu.edu.vn/tin-tuc-nn | `html_list` (cards + dates) | OK, 9 items — "nn" assumed = Khoa Ngoại ngữ (**verify**) |
+| ĐHSP TP.HCM | hcmue.edu.vn/vi/ | `html_list` | OK, 30 (no dates on list) |
+| ĐH Sài Gòn | www.sgu.edu.vn/feed/ | `rss` | OK, 10 |
+| ĐH Mở TP.HCM | ou.edu.vn/feed/ | `rss` | OK, 10 |
+| ĐH Thủ Dầu Một | tdmu.edu.vn | `html_list` | OK, 30 |
+| ĐH Lạc Hồng | lhu.edu.vn | `html_list` | OK, 17 |
+| ĐH Cần Thơ | www.ctu.edu.vn | `html_list` | OK, 6 |
+| ĐH Đồng Tháp | dthu.edu.vn/News.aspx?idmn=1 | `html_list` (cards + dates) | OK, 12 |
+| ĐH An Giang | www.agu.edu.vn/vi/tin-tuc-su-kien/tin-moi-nhat | `html_list` | OK, 12 |
+| ĐH Trà Vinh | www.tvu.edu.vn | `html_list` | OK, 30 |
+| ĐH Kiên Giang | vnkgu.edu.vn/trang-chu.html | `html_list` | OK, 30 |
+| ĐH Bạc Liêu | blu.edu.vn | `html_list` | OK, 30 (slow: ~10 s) |
+| ĐH KHXH&NV | hcmussh.edu.vn | — | Disabled: JavaScript-rendered, no items in HTML |
+
+Items without a date on the list page keep `publishedAt = null` (shown as "Thu thập …"), never guessed.
+Program-level tracking (CTĐT, CLO/PLO) is still not built.
+
+### Official PDF downloads (Công báo)
+Each document's PDF/DOCX link (`g7.cdnchinhphu.vn/api/download/stream?...`) is stored and shown as
+"Tải PDF / Tải DOCX". On 29/11/2026 that CDN served an **incomplete TLS chain** (leaf only, missing
+the GlobalSign RSA OV SSL CA 2018 intermediate): browsers open it fine, but server-side clients
+(curl, Node, likely Workers) reject it. We never disable TLS verification; the app asks the owner to
+upload the PDF for AI summarisation when the server-side fetch fails.
 
 ## Rules applied
 

@@ -162,26 +162,76 @@ export function SyncStatus({ scope, loadedAt, compact }: { scope?: string; loade
   );
 }
 
+/**
+ * One-line sync indicator: "● Updated 29/11/2026 12:00". The dot colour carries the state;
+ * a short word is appended only when something is wrong. Full details (last attempt, next run,
+ * relative time) are in the tooltip, and the small ↻ button requests a refresh (throttled).
+ */
+export function SyncLine({ scope, loadedAt }: { scope?: string; loadedAt?: string | null }) {
+  const online = useOnline();
+  const q = useStatus();
+  const qc = useQueryClient();
+  const [msg, setMsg] = useState<string | null>(null);
+  const [cooldownUntil, setCooldownUntil] = useState(0);
+  const now = appNow();
+  const refresh = useMutation({
+    mutationFn: () => post<{ queued?: number }>("/api/refresh", {}),
+    onSuccess: (r) => {
+      setMsg(r.queued ? `Đã xếp hàng ${r.queued} nguồn` : "Các nguồn vừa được kiểm tra");
+      void qc.invalidateQueries();
+    },
+    onError: (e) => setMsg(e instanceof ApiError ? e.message : "Không làm mới được"),
+    onSettled: () => setCooldownUntil(Date.now() + 60_000),
+  });
+  const s = scope ? q.data?.scopes[scope] : undefined;
+  const state: SyncStatusT["state"] = !online ? "offline" : s?.state ?? (loadedAt ? "fresh" : "never_synced");
+  const at = scope ? s?.lastSuccessAt ?? null : loadedAt ?? null;
+  const dot = { ok: "bg-ok", warn: "bg-warn", bad: "bg-bad", info: "bg-brand", neutral: "bg-muted" }[STATE_TONE[state]];
+  const short = at ? formatVnDateTime(at, { suffix: false }).slice(0, 16) : "—";
+  const problem = state === "fresh" || state === "ai_pending" || state === "syncing" ? null : SYNC_STATE_LABEL[state].toLowerCase();
+  const tip = [
+    `Trạng thái: ${SYNC_STATE_LABEL[state]}`,
+    `Cập nhật thành công: ${at ? `${formatVnDateTime(at)} (${relativeVi(at, now)})` : "chưa có"}`,
+    scope && `Lần thử gần nhất: ${s?.lastAttemptAt ? formatVnDateTime(s.lastAttemptAt) : "chưa có"}`,
+    scope && `Có nội dung mới: ${s?.lastNewContentAt ? formatVnDateTime(s.lastNewContentAt) : "chưa có"}`,
+    scope && `Lượt kế tiếp: ${s?.nextScheduledAt ? formatVnDateTime(s.nextScheduledAt) : "chưa có"}`,
+    s?.message,
+    mode === "demo" && "DEMO: dữ liệu chụp 29/11/2026",
+  ].filter(Boolean).join("\n");
+  return (
+    <div className="flex items-center gap-1.5 text-xs text-muted" aria-live="polite">
+      <span className={cx("h-2 w-2 shrink-0 rounded-full", dot, state === "syncing" && "animate-pulse")} aria-hidden />
+      <span title={tip} className="tabular cursor-help">
+        Updated {short}
+        {problem && <span className={cx("ml-1", STATE_TONE[state] === "bad" ? "text-bad" : "text-warn")}>· {problem}</span>}
+        <span className="sr-only">. {tip}</span>
+      </span>
+      {scope && (
+        <button
+          type="button"
+          onClick={() => refresh.mutate()}
+          disabled={!online || refresh.isPending || Date.now() < cooldownUntil || mode === "demo"}
+          className="grid h-7 w-7 place-items-center rounded hover:bg-bg disabled:opacity-40"
+          aria-label="Làm mới dữ liệu"
+          title={mode === "demo" ? "Không khả dụng trong DEMO" : "Làm mới (tối đa 1 lần/phút)"}
+        >
+          <RefreshCw size={12} className={refresh.isPending ? "animate-spin" : ""} aria-hidden />
+        </button>
+      )}
+      {msg && <span className="text-muted">{msg}</span>}
+    </div>
+  );
+}
+
 export function PageHeader({ title, subtitle, scope, loadedAt, actions }: { title: string; subtitle?: string; scope?: string; loadedAt?: string | null; actions?: ReactNode }) {
   return (
-    <header className="mb-4 grid gap-3 lg:grid-cols-[1fr_minmax(320px,420px)] lg:items-start">
-      <div className="min-w-0">
+    <header className="mb-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
         <h1 className="text-xl font-semibold text-navy md:text-2xl">{title}</h1>
-        {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
-        {actions && <div className="mt-3 flex flex-wrap gap-2">{actions}</div>}
+        <SyncLine scope={scope} loadedAt={loadedAt} />
       </div>
-      <div className="hidden lg:block">
-        <SyncStatus scope={scope} loadedAt={loadedAt} />
-      </div>
-      <details className="rounded-lg border border-line bg-card lg:hidden">
-        <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 text-xs">
-          <SyncStatus scope={scope} loadedAt={loadedAt} compact />
-          <span className="ml-auto text-brand">Chi tiết đồng bộ</span>
-        </summary>
-        <div className="border-t border-line">
-          <SyncStatus scope={scope} loadedAt={loadedAt} />
-        </div>
-      </details>
+      {subtitle && <p className="mt-1 max-w-4xl text-sm text-muted">{subtitle}</p>}
+      {actions && <div className="mt-3 flex flex-wrap gap-2">{actions}</div>}
     </header>
   );
 }
@@ -196,6 +246,19 @@ const SOURCE_LABEL: Record<string, string> = {
   thanhnien_giaoduc: "Thanh Niên",
   gdtd_home: "GD&TĐ",
   vnexpress_giaoduc: "VnExpress",
+  uni_dnu: "ĐH Đồng Nai",
+  uni_dnu_nn: "ĐH Đồng Nai · Ngoại ngữ",
+  uni_hcmue: "ĐHSP TP.HCM",
+  uni_sgu: "ĐH Sài Gòn",
+  uni_ou: "ĐH Mở TP.HCM",
+  uni_tdmu: "ĐH Thủ Dầu Một",
+  uni_lhu: "ĐH Lạc Hồng",
+  uni_ctu: "ĐH Cần Thơ",
+  uni_dthu: "ĐH Đồng Tháp",
+  uni_agu: "ĐH An Giang",
+  uni_tvu: "ĐH Trà Vinh",
+  uni_kgu: "ĐH Kiên Giang",
+  uni_blu: "ĐH Bạc Liêu",
 };
 
 export function SourceBadge({ sourceId, official }: { sourceId: string; official?: boolean }) {
@@ -264,6 +327,14 @@ export function DocumentCard({ item, onOpen, selected }: { item: ItemView; onOpe
       <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted tabular">
         {item.legal?.identity.number && <span>Số: {item.legal.identity.number}</span>}
         {item.legal?.effectiveDate && <span>Hiệu lực: {formatDateOnly(item.legal.effectiveDate)}</span>}
+        {item.legal?.attachments
+          .filter((a) => /\.pdf$/i.test(a.label))
+          .slice(0, 1)
+          .map((a) => (
+            <a key={a.url} href={a.url} target="_blank" rel="noopener noreferrer nofollow" className="relative z-10 font-medium text-brand hover:underline" onClick={(e) => e.stopPropagation()}>
+              ⬇ PDF
+            </a>
+          ))}
         {item.publishedAt ? (
           <span title={formatVnDateTime(item.publishedAt)}>Đăng: {relativeVi(when, now)}</span>
         ) : (

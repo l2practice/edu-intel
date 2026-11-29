@@ -1,9 +1,11 @@
-import { formatVnDateTime, type PrivateDocument, type Source, type SourceState } from "@eduintel/shared";
+import { formatVnDateTime, type PrivateDocument, relativeVi, type Source, type SourceState } from "@eduintel/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, Link2, Lock, Upload } from "lucide-react";
 import { useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Badge, Button, Card, EmptyState, ErrorState, PageHeader, Skeleton } from "../components/ui";
+import { Badge, Button, Card, EmptyState, ErrorState, type ItemView, PageHeader, Skeleton } from "../components/ui";
+import { ListWithDetail } from "./lists";
+import { appNow } from "../lib/clock";
 import { ApiError, apiRaw, del, get, mode, patch, post } from "../lib/api";
 
 interface DriveStatus { state: "not_configured" | "not_connected" | "connected" | "reconnect_required"; connectedAt: string | null; message: string }
@@ -177,36 +179,60 @@ function DocRow({ d }: { d: PrivateDocument }) {
 type SourceRow = Source & { state: SourceState | null; adapterSupported: boolean };
 
 export function UniversitiesPage() {
-  const q = useQuery({ queryKey: ["sources"], queryFn: () => get<{ sources: SourceRow[] }>("/api/sources") });
-  const unis = q.data?.sources.filter((s) => s.type === "university") ?? [];
+  const sources = useQuery({ queryKey: ["sources"], queryFn: () => get<{ sources: SourceRow[] }>("/api/sources") });
+  const items = useQuery({ queryKey: ["items", "uni"], queryFn: () => get<{ items: ItemView[] }>("/api/items?kind=university_notice&limit=100") });
   const [region, setRegion] = useState("all");
+  const [school, setSchool] = useState("all");
+  const unis = (sources.data?.sources ?? []).filter((s) => s.type === "university" && (region === "all" || s.region === region));
+  const bySource = new Map<string, number>();
+  for (const i of items.data?.items ?? []) bySource.set(i.sourceId, (bySource.get(i.sourceId) ?? 0) + 1);
+  const ids = new Set(unis.map((u) => u.id));
+  const feed = (items.data?.items ?? []).filter((i) => ids.has(i.sourceId) && (school === "all" || i.sourceId === school));
+  const now = appNow();
   return (
     <>
-      <PageHeader title="Theo dõi đại học" subtitle="Theo dõi thông báo, CTĐT, chuẩn đầu ra (CLO/PLO), kiểm định của các trường — tách riêng ngành Sư phạm tiếng Anh và Ngôn ngữ Anh." scope="universities" />
-      <div className="mb-3 rounded-lg border border-warn/40 bg-warn-bg px-3 py-2 text-sm text-warn">
-        Chưa có adapter trường đại học nào được xác minh. Danh sách dưới đây là <b>ứng viên</b>: tên trường, URL khoa/bộ môn và chương trình cần bạn xác minh trước khi bật. Không thu thập tài liệu nội bộ/riêng tư.
+      <PageHeader title="Theo dõi đại học" subtitle="Tin và thông báo công khai từ trang chính thức của các trường. Lọc theo khu vực hoặc trường; bấm một mục để xem chi tiết." scope="universities" />
+      <div className="mb-3 flex flex-wrap items-center gap-3 text-sm">
+        <label className="flex items-center gap-2">Khu vực
+          <select value={region} onChange={(e) => { setRegion(e.target.value); setSchool("all"); }} className="h-10 rounded-lg border border-line bg-card px-2">
+            <option value="all">Tất cả</option><option value="dong_nai">Đồng Nai</option><option value="south">Miền Nam</option><option value="mekong">ĐBSCL</option>
+          </select>
+        </label>
+        <label className="flex items-center gap-2">Trường
+          <select value={school} onChange={(e) => setSchool(e.target.value)} className="h-10 max-w-[260px] rounded-lg border border-line bg-card px-2">
+            <option value="all">Tất cả</option>
+            {unis.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+          </select>
+        </label>
       </div>
-      <label className="mb-3 flex items-center gap-2 text-sm">Khu vực
-        <select value={region} onChange={(e) => setRegion(e.target.value)} className="h-10 rounded-lg border border-line bg-card px-2">
-          <option value="all">Tất cả</option><option value="dong_nai">Đồng Nai</option><option value="south">Miền Nam</option><option value="mekong">ĐBSCL</option>
-        </select>
-      </label>
-      {q.isLoading ? <Skeleton /> : q.isError ? <ErrorState error={q.error} /> : unis.length === 0 ? <EmptyState title="Chưa có trường nào trong danh mục">Nạp danh mục ứng viên ở trang Quản lý nguồn.</EmptyState> : (
-        <div className="overflow-x-auto rounded-xl border border-line bg-card">
-          <table className="w-full min-w-[640px] text-sm">
-            <thead className="bg-bg text-left text-xs text-muted"><tr><th className="px-3 py-2">Trường</th><th>Khu vực</th><th>Ngành theo dõi</th><th>Trạng thái</th><th>Ghi chú</th></tr></thead>
-            <tbody>
-              {unis.filter((u) => region === "all" || u.region === region).map((u) => (
-                <tr key={u.id} className="border-t border-line align-top">
-                  <td className="px-3 py-2"><a className="text-brand hover:underline" href={u.url} target="_blank" rel="noopener noreferrer nofollow">{u.name}</a></td>
-                  <td className="py-2">{u.region}</td>
-                  <td className="py-2 text-xs">Sư phạm tiếng Anh · Ngôn ngữ Anh</td>
-                  <td className="py-2"><Badge tone={u.verification === "verified" ? "ok" : "neutral"}>{u.verification === "verified" ? "Đã xác minh" : "Ứng viên"}</Badge></td>
-                  <td className="py-2 pr-3 text-xs text-muted">{u.notes}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      {sources.isLoading ? <Skeleton /> : sources.isError ? <ErrorState error={sources.error} /> : (
+        <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
+          <section aria-label="Thông báo mới">
+            <ListWithDetail items={feed} empty={<EmptyState title="Chưa có thông báo">Các trường được kiểm tra 12 giờ/lần. Bấm “Kiểm tra” ở trang Sức khỏe nguồn để chạy ngay.</EmptyState>} />
+          </section>
+          <aside aria-label="Danh sách trường">
+            <div className="overflow-hidden rounded-xl border border-line bg-card">
+              <table className="w-full text-sm">
+                <thead className="bg-bg text-left text-xs text-muted"><tr><th className="px-3 py-2">Trường</th><th className="px-2">Mục</th><th className="pr-3">Trạng thái</th></tr></thead>
+                <tbody>
+                  {unis.map((u) => {
+                    const st = !u.enabled ? ["Tắt", "neutral"] : u.state?.lastError ? ["Lỗi", "bad"] : u.state?.lastSuccessAt ? ["Đang chạy", "ok"] : ["Chờ lượt đầu", "neutral"];
+                    return (
+                      <tr key={u.id} className="border-t border-line align-top">
+                        <td className="px-3 py-2">
+                          <button type="button" className="text-left hover:underline" onClick={() => setSchool(u.id)}>{u.name}</button>
+                          <div className="text-xs text-muted">{u.state?.lastSuccessAt ? `Updated ${relativeVi(u.state.lastSuccessAt, now)}` : u.notes ?? ""}</div>
+                        </td>
+                        <td className="px-2 py-2 tabular">{bySource.get(u.id) ?? 0}</td>
+                        <td className="py-2 pr-3"><Badge tone={st[1] as "ok" | "bad" | "neutral"}>{st[0]}</Badge></td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <p className="mt-2 text-xs text-muted">Tên chương trình/khoa cần bạn xác minh. Không thu thập tài liệu nội bộ.</p>
+          </aside>
         </div>
       )}
     </>

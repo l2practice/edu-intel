@@ -5,7 +5,7 @@ import {
 import { type ReactNode, useEffect, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { mode } from "../lib/api";
-import { cx, SyncStatus } from "./ui";
+import { cx } from "./ui";
 
 export interface NavItem {
   to: string;
@@ -91,7 +91,7 @@ export function Shell({ children, user, onSignOut }: { children: ReactNode; user
       {mode === "demo" && (
         <div role="status" className="sticky top-0 z-40 h-7 truncate bg-warn px-4 py-1.5 text-center text-xs font-semibold leading-4 text-white">
           <span className="md:hidden">DEMO · dữ liệu mẫu 29/11/2026 · không đồng bộ</span>
-          <span className="hidden md:inline">CHẾ ĐỘ DEMO — dữ liệu mẫu thu thập thật ngày 29/11/2026, chạy cục bộ, không đồng bộ, không lưu, AI tắt.</span>
+          <span className="hidden md:inline">CHẾ ĐỘ DEMO — dữ liệu mẫu thu thập thật ngày 29/11/2026, chạy cục bộ, không đồng bộ, không lưu. AI chỉ chạy khi bạn nhập API key (giữ trong bộ nhớ tab).</span>
         </div>
       )}
       {/* Desktop sidebar */}
@@ -124,9 +124,6 @@ export function Shell({ children, user, onSignOut }: { children: ReactNode; user
               <input id="global-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tìm văn bản, số hiệu, tin…" className="h-10 w-full rounded-lg border border-line bg-bg pl-9 pr-3 text-sm outline-none focus:border-brand" />
             </form>
             <div className="ml-auto flex min-w-0 items-center gap-2">
-              <div className="hidden min-w-0 lg:block">
-                <SyncStatus scope="glance" compact />
-              </div>
               <button type="button" onClick={() => nav("/kho-luu-tru")} className="grid h-11 w-11 place-items-center rounded-lg hover:bg-bg sm:hidden" aria-label="Tìm kiếm">
                 <Search size={20} aria-hidden />
               </button>
@@ -139,9 +136,6 @@ export function Shell({ children, user, onSignOut }: { children: ReactNode; user
                 </button>
               )}
             </div>
-          </div>
-          <div className="border-t border-line px-4 py-1 lg:hidden">
-            <SyncStatus scope="glance" compact />
           </div>
         </header>
 

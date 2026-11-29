@@ -10,17 +10,26 @@
 | Worker bundle | `wrangler deploy --dry-run`: 1.0 MB raw / 185 KB gzip. |
 | Python collector | Live dry-run of 4 sources; HMAC cross-verified against the Worker. |
 
+## Added 29/11/2026 (round 2)
+- One-line sync indicator ("● Updated DD/MM/YYYY HH:mm", details in tooltip) on every page.
+- Direct "Tải PDF / Tải DOCX" links from Công báo; "AI tóm tắt PDF" (server fetch, or owner upload when the gazette CDN's broken TLS chain blocks server-side fetch). PDF summaries are flagged "trích dẫn chưa đối chiếu"; dates need owner confirmation.
+- Gemini API key entry in the UI (encrypted with TOKEN_ENC_KEY; DEMO keeps it in tab memory and calls Gemini from the browser).
+- Generic `html_list` adapter; 13 university sources live-verified (see SOURCES.md).
+- Daily email digest: `/api/digest/daily` + Google Apps Script sender; preview in Settings.
+- Tests: 96 Vitest, 28 Playwright (3 viewports).
+
 ## Implemented but NOT verified live (needs owner credentials)
 - Firestore persistence (REST client written; tests use the in-memory store with identical semantics).
 - Firebase Auth sign-in in the browser; ID-token verification is tested with locally signed tokens.
-- Gemini calls (only mocked). No API key was supplied → **no claim that AI analysis works in production**.
+- Gemini calls (only mocked), including PDF input. No API key was supplied → **no claim that AI analysis works in production**.
+- Apps Script email sending (script written; not run).
 - Google Drive OAuth/upload/download (mocked endpoints only).
 - Cloudflare cron/CPU behaviour (CPU measured in Node only).
 - Firestore rules (no emulator run).
 
 ## Not built yet (honest gaps)
-- Adapters: generic `html_list` (vanban.chinhphu.vn, provinces, universities), sitemap, browser runner, manual URL/file import.
-- University Watch data, CLO/PLO version tracking and benchmarking values (pages show explicit "missing data" states and CSV skeleton).
+- Adapters for vanban.chinhphu.vn, Đồng Nai provincial sites, sitemap, browser runner, manual URL import.
+- CLO/PLO program-version tracking and benchmarking values (Benchmark page shows explicit "missing data").
 - AI extraction for private DNU documents, OCR (states shown as unavailable), document relations extractor, version text diff beyond metadata.
 - FCM push, Google Calendar opt-in (ICS export works).
 - ESLint config (lint = TypeScript strict typecheck for now).

@@ -30,7 +30,7 @@ for (const id of wanted) {
     console.log(`  ${id}: unknown source id`);
     continue;
   }
-  if (s.adapter !== "rss" && s.adapter !== "congbao_list") {
+  if (s.adapter === "manual" || s.adapter === "sitemap" || (s.adapter === "html_list" && !s.listConfig)) {
     console.log(`  ${id}: adapter "${s.adapter}" not implemented — skipped (not counted as tested)`);
     continue;
   }

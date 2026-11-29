@@ -29,10 +29,12 @@ export function httpTransport(getToken: () => Promise<string | null>): Transport
   return async (method, path, body) => {
     const token = await getToken();
     if (!token) throw new ApiError(401, "unauthenticated", "Chưa đăng nhập");
+    const raw = body instanceof ArrayBuffer || body instanceof Blob;
+    const ctype = body instanceof Blob ? body.type || "application/octet-stream" : body instanceof ArrayBuffer ? "application/octet-stream" : "application/json";
     return fetch(`${API_BASE}${path}`, {
       method,
-      headers: { Authorization: `Bearer ${token}`, ...(body !== undefined && !(body instanceof ArrayBuffer) ? { "Content-Type": "application/json" } : {}) },
-      body: body === undefined ? undefined : body instanceof ArrayBuffer ? body : JSON.stringify(body),
+      headers: { Authorization: `Bearer ${token}`, ...(body !== undefined ? { "Content-Type": ctype } : {}) },
+      body: body === undefined ? undefined : raw ? (body as BodyInit) : JSON.stringify(body),
       cache: "no-store",
       credentials: "omit",
     });

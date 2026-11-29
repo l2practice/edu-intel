@@ -26,6 +26,9 @@
 | `GOOGLE_OAUTH_CLIENT_ID` / `GOOGLE_OAUTH_CLIENT_SECRET` | for Drive | Web OAuth client; redirect URI = `DRIVE_REDIRECT_URI`; scope `drive.file` |
 | `TOKEN_ENC_KEY` | for Drive | `openssl rand -base64 32` |
 | `COLLECTOR_SECRET` | for collector | `openssl rand -base64 32` (same value in GitHub secret) |
+| `DIGEST_SECRET` | for daily email | `openssl rand -base64 32` (same value in the Apps Script properties) |
+
+`GEMINI_API_KEY` can instead be entered in the app (**AI & hạn mức**); it is then stored encrypted with `TOKEN_ENC_KEY`, so that secret is required for UI-entered keys. A Worker secret always wins over a UI-entered key.
 
 3. `npx wrangler deploy --dry-run --outdir dist` (bundle check) → `npx wrangler deploy`.
 4. Seed sources: in the app, **Quản lý nguồn → Nạp danh mục ứng viên**.
@@ -40,7 +43,14 @@
 ## 4. Google Drive OAuth
 - OAuth consent screen: External, **Testing**, add the owner as test user. Refresh tokens expire after ~7 days in Testing → the app shows "Kết nối lại". Publishing the app removes that limit; `drive.file` is a non-sensitive scope (verify current policy).
 
-## 5. Optional collector
+## 5. Daily email digest (Google Apps Script)
+1. `npx wrangler secret put DIGEST_SECRET`.
+2. script.google.com → new project → paste `collectors/apps-script/DailyDigest.gs` and `appsscript.json`.
+3. Script Properties: `EDUINTEL_API` (Worker URL, no trailing slash), `DIGEST_SECRET`.
+4. Run `testDigest` once (grant permissions), then `installDailyTrigger` (≈ 06:30 Asia/Ho_Chi_Minh daily).
+Preview anytime in the app: **Cài đặt → Xem trước bản tin hôm nay**.
+
+## 6. Optional collector
 - Copy `collectors/python/github-workflow.example.yml` to `.github/workflows/eduintel-collector.yml` in this private repo; set secrets `EDUINTEL_API`, `EDUINTEL_COLLECTOR_SECRET`.
 
 ## Acceptance smoke test (after deploy)

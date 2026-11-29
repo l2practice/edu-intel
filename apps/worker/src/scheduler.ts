@@ -17,7 +17,9 @@ import { analyzeItems } from "./gemini";
 import { emptyState, runSource } from "./ingest";
 import { COL, type DocStore, PreconditionFailed, type WriteOp } from "./store/types";
 
-export const SUPPORTED_ADAPTERS: Source["adapter"][] = ["rss", "congbao_list"];
+export const SUPPORTED_ADAPTERS: Source["adapter"][] = ["rss", "congbao_list", "html_list"];
+/** html_list is only runnable when the source carries a listConfig. */
+export const adapterSupported = (s: Pick<Source, "adapter" | "listConfig">) => SUPPORTED_ADAPTERS.includes(s.adapter) && (s.adapter !== "html_list" || !!s.listConfig);
 
 /**
  * Global lease so overlapping cron invocations (or a manual refresh during a cron) never process
@@ -69,7 +71,7 @@ export async function loadSources(store: DocStore): Promise<{ sources: Source[];
 /** Fair selection: enabled + supported + due, oldest nextDueAt first, bounded batch. */
 export function pickDue(sources: Source[], states: Map<string, SourceState>, now: Date, batch: number): Source[] {
   return sources
-    .filter((s) => s.enabled && (s.runner ?? "worker") === "worker" && SUPPORTED_ADAPTERS.includes(s.adapter) && s.verification !== "blocked" && s.verification !== "disabled")
+    .filter((s) => s.enabled && (s.runner ?? "worker") === "worker" && adapterSupported(s) && s.verification !== "blocked" && s.verification !== "disabled")
     .filter((s) => {
       const st = states.get(s.id);
       return !st?.nextDueAt || Date.parse(st.nextDueAt) <= now.getTime();

@@ -8,8 +8,8 @@ import type { Source } from "./schemas";
  */
 const robots = { checkedAt: null, allowed: null, note: null };
 
-type Seed = Omit<Source, "v" | "verification" | "robotsCheck" | "notes" | "relevanceFilter" | "programs" | "enabled" | "runner"> &
-  Partial<Pick<Source, "notes" | "relevanceFilter" | "programs" | "robotsCheck" | "enabled" | "runner">>;
+type Seed = Omit<Source, "v" | "verification" | "robotsCheck" | "notes" | "relevanceFilter" | "programs" | "enabled" | "runner" | "listConfig"> &
+  Partial<Pick<Source, "notes" | "relevanceFilter" | "programs" | "robotsCheck" | "enabled" | "runner" | "listConfig">>;
 
 const seed = (s: Seed): Source => ({
   v: 1,
@@ -20,6 +20,7 @@ const seed = (s: Seed): Source => ({
   programs: [],
   enabled: true,
   runner: "worker",
+  listConfig: null,
   ...s,
 });
 
@@ -77,39 +78,44 @@ export const SEED_SOURCES: Source[] = [
   seed({ id: "thanhnien_giaoduc", name: "Thanh Niên — Giáo dục (RSS)", url: "https://thanhnien.vn/rss/giao-duc.rss", homepage: "https://thanhnien.vn/", trustTier: "press", type: "news", region: "national", adapter: "rss", cadenceMinutes: 60, allowedHosts: ["thanhnien.vn"], notes: "Tiêu đề mã hoá entity hai lần; năm 2 chữ số." }),
   seed({ id: "gdtd_home", name: "Giáo dục & Thời đại (RSS trang chủ)", url: "https://giaoducthoidai.vn/rss/home.rss", homepage: "https://giaoducthoidai.vn/", trustTier: "press", type: "news", region: "national", adapter: "rss", cadenceMinutes: 60, allowedHosts: ["giaoducthoidai.vn"], notes: "Luôn gzip; feed trang chủ — cần tìm feed chuyên mục." }),
   seed({ id: "vnexpress_giaoduc", name: "VnExpress — Giáo dục (RSS)", url: "https://vnexpress.net/rss/giao-duc.rss", homepage: "https://vnexpress.net/", trustTier: "press", type: "news", region: "national", adapter: "rss", cadenceMinutes: 60, allowedHosts: ["vnexpress.net"], enabled: false, notes: "HTTP 404 với User-Agent của bot (29/11/2026). Tắt cho tới khi chủ sở hữu xác minh URL/điều khoản." }),
-  // ── Universities (candidates — verify names/URLs/programs) ──
+  // ── Universities ──
+  // Probed live 29/11/2026. Adapters: RSS where the site has one, otherwise html_list with a
+  // per-site link pattern. Names/programs still need owner verification; nothing private is read.
   ...(
     [
-      ["dnu", "Trường Đại học Đồng Nai", "https://dnpu.edu.vn/", "dong_nai", "HTTP 200 (29/11/2026)."],
-      ["hcmue", "Trường ĐH Sư phạm TP.HCM", "https://hcmue.edu.vn/", "south", "HTTP 301 (29/11/2026)."],
-      ["sgu", "Trường Đại học Sài Gòn", "https://sgu.edu.vn/", "south", "HTTP 302 (29/11/2026)."],
-      ["ussh", "Trường ĐH KHXH&NV, ĐHQG-HCM", "https://hcmussh.edu.vn/", "south", null],
-      ["ou", "Trường Đại học Mở TP.HCM", "https://ou.edu.vn/", "south", null],
-      ["tdmu", "Trường Đại học Thủ Dầu Một", "https://tdmu.edu.vn/", "south", null],
-      ["lhu", "Trường Đại học Lạc Hồng", "https://lhu.edu.vn/", "dong_nai", null],
-      ["ctu", "Trường Đại học Cần Thơ", "https://ctu.edu.vn/", "mekong", null],
-      ["dthu", "Trường Đại học Đồng Tháp", "https://dthu.edu.vn/", "mekong", null],
-      ["agu", "Trường ĐH An Giang, ĐHQG-HCM", "https://agu.edu.vn/", "mekong", null],
-      ["tvu", "Trường Đại học Trà Vinh", "https://tvu.edu.vn/", "mekong", null],
-      ["kgu", "Trường Đại học Kiên Giang", "https://vnkgu.edu.vn/", "mekong", "URL chưa chắc chắn."],
-      ["blu", "Trường Đại học Bạc Liêu", "https://blu.edu.vn/", "mekong", null],
+      // id, name, list URL, region, adapter, listConfig, enabled, note
+      ["dnu", "Trường Đại học Đồng Nai — Tin tức", "https://dnpu.edu.vn/tin-tuc", "dong_nai", "html_list", { linkPattern: "^[a-z0-9-]+$", itemMarker: 'class="news-box' }, true, "Trang tin chung."],
+      ["dnu_nn", "Trường ĐH Đồng Nai — Tin Khoa Ngoại ngữ (tin-tuc-nn)", "https://dnpu.edu.vn/tin-tuc-nn", "dong_nai", "html_list", { linkPattern: "^[a-z0-9-]+$", itemMarker: 'class="news-box' }, true, "Giả định “nn” = Khoa Ngoại ngữ — cần xác minh."],
+      ["hcmue", "Trường ĐH Sư phạm TP.HCM", "https://hcmue.edu.vn/vi/", "south", "html_list", { linkPattern: "^/vi/(tin-tuc-su-kien|van-ban)/.+/\\d+-" }, true, "Trang chủ: tin tức + văn bản; không có ngày trên danh sách."],
+      ["sgu", "Trường Đại học Sài Gòn (RSS)", "https://www.sgu.edu.vn/feed/", "south", "rss", null, true, "RSS WordPress."],
+      ["ou", "Trường Đại học Mở TP.HCM (RSS)", "https://ou.edu.vn/feed/", "south", "rss", null, true, "RSS WordPress."],
+      ["tdmu", "Trường Đại học Thủ Dầu Một", "https://tdmu.edu.vn/", "south", "html_list", { linkPattern: "^/(tin-tuc|thong-bao)/[^/]+/[^/]+$" }, true, "Tin tức + thông báo trên trang chủ."],
+      ["lhu", "Trường Đại học Lạc Hồng", "https://lhu.edu.vn/", "dong_nai", "html_list", { linkPattern: "^/\\d+/\\d+/.+\\.html$" }, true, null],
+      ["ctu", "Trường Đại học Cần Thơ", "https://www.ctu.edu.vn/", "mekong", "html_list", { linkPattern: "^/tin-tuc-su-kien/[a-z0-9-]+" }, true, null],
+      ["dthu", "Trường Đại học Đồng Tháp", "https://dthu.edu.vn/News.aspx?idmn=1", "mekong", "html_list", { linkPattern: "eView\\.aspx\\?idp=\\d+", itemMarker: "probootstrap-animate fixsize" }, true, null],
+      ["agu", "Trường ĐH An Giang, ĐHQG-HCM", "https://www.agu.edu.vn/vi/tin-tuc-su-kien/tin-moi-nhat", "mekong", "html_list", { linkPattern: "/vi/chi-tiet-thong-tin/[a-z0-9-]+" }, true, "Trang “Tin mới nhất”."],
+      ["tvu", "Trường Đại học Trà Vinh", "https://www.tvu.edu.vn/", "mekong", "html_list", { linkPattern: "^/tin/[a-z0-9-]+" }, true, null],
+      ["kgu", "Trường Đại học Kiên Giang", "https://vnkgu.edu.vn/trang-chu.html", "mekong", "html_list", { linkPattern: "-\\d{6,}\\.html$" }, true, null],
+      ["blu", "Trường Đại học Bạc Liêu", "https://blu.edu.vn/", "mekong", "html_list", { linkPattern: "^https://blu\\.edu\\.vn/[a-z0-9-]+-\\d{3,}$" }, true, null],
+      ["ussh", "Trường ĐH KHXH&NV, ĐHQG-HCM", "https://hcmussh.edu.vn/", "south", "html_list", null, false, "Trang dựng bằng JavaScript (không có tin trong HTML) — cần bộ thu thập có trình duyệt hoặc API riêng."],
     ] as const
-  ).map(([id, name, url, region, note]) =>
+  ).map(([id, name, url, region, adapter, listConfig, enabled, note]) =>
     seed({
       id: `uni_${id}`,
       name,
       url,
-      homepage: url,
+      homepage: new URL(url).origin + "/",
       trustTier: "official_university",
       type: "university",
       region,
-      adapter: "html_list",
+      adapter,
+      listConfig: listConfig ? { linkPattern: listConfig.linkPattern, itemMarker: "itemMarker" in listConfig ? listConfig.itemMarker : null } : null,
       cadenceMinutes: 720,
       allowedHosts: [new URL(url).hostname.replace(/^www\./, "")],
-      enabled: false,
+      enabled,
       relevanceFilter: false,
       programs: ["english_teacher_education", "english_language"],
-      notes: `Ứng viên — chưa xác minh tên, URL khoa/bộ môn, chương trình. ${note ?? "Chưa thử kết nối."}`,
+      notes: note,
     }),
   ),
 ];

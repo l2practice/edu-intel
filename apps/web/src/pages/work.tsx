@@ -251,7 +251,7 @@ export function AssistantPage() {
   const r = ask.data;
   return (
     <>
-      <PageHeader title="Trợ lý AI" subtitle="Trả lời chỉ dựa trên các văn bản/tin công khai đã thu thập (tìm theo từ khoá). Mỗi ý có trích dẫn; phần suy luận được tách riêng. Tài liệu DNU riêng tư không bao giờ được gửi tới AI ở đây." scope="ai" />
+      <PageHeader title="Trợ lý AI" subtitle="Trả lời chỉ dựa trên các văn bản/tin công khai đã thu thập (tìm theo từ khoá). Mỗi ý có trích dẫn; phần suy luận được tách riêng. Tài liệu DNU riêng tư không bao giờ được gửi tới AI ở đây." scope="glance" />
       <Card>
         <form className="grid gap-2" onSubmit={(e) => { e.preventDefault(); if (question.trim().length >= 3) ask.mutate(question.trim()); }}>
           <label htmlFor="ask" className="text-sm font-medium">Câu hỏi</label>
