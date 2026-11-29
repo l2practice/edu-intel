@@ -17,7 +17,7 @@
     "lint": "npm run lint --workspaces --if-present",
     "test": "vitest run",
     "test:e2e": "playwright test --trace off",
-    "ingest:live": "tsx apps/worker/scripts/ingest-live.ts",
+    "ingest:live": "NODE_USE_ENV_PROXY=1 tsx apps/worker/scripts/ingest-live.ts",
     "check": "npm run typecheck && npm run lint && npm run test"
   },
   "devDependencies": {

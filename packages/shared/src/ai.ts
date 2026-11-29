@@ -218,3 +218,59 @@ export function parseModelJson(text: string): unknown | null {
     return null;
   }
 }
+
+// ───────────────────────── Assistant (retrieval-grounded Q&A) ─────────────────────────
+
+export const ASSISTANT_PROMPT_VERSION = "assistant-v1";
+
+export const AssistantOutput = z.object({
+  answer: z.array(AiClaim).max(6),
+  /** Clearly separated reasoning that goes beyond the sources; shown labelled as inference. */
+  inference: z.string().max(800).nullable().default(null),
+  insufficientEvidence: z.boolean().default(false),
+});
+export type AssistantOutput = z.infer<typeof AssistantOutput>;
+
+export function assistantResponseSchema(): unknown {
+  const evidence = { type: "OBJECT", properties: { sourceId: { type: "STRING" }, quote: { type: "STRING" } }, required: ["sourceId", "quote"] };
+  const claim = { type: "OBJECT", properties: { text: { type: "STRING" }, evidence: { type: "ARRAY", items: evidence } }, required: ["text", "evidence"] };
+  return { type: "OBJECT", properties: { answer: { type: "ARRAY", items: claim }, inference: { type: "STRING", nullable: true }, insufficientEvidence: { type: "BOOLEAN" } }, required: ["answer", "insufficientEvidence"] };
+}
+
+export function buildAssistantPrompt(question: string, docs: AiSourceDoc[]): string {
+  return `${buildUserPrompt(docs).replace(/^Phân tích[^\n]*\n/, "")}\n\nCÂU HỎI CỦA CHỦ SỞ HỮU (trả lời chỉ dựa trên các nguồn trên; mỗi ý có evidence; phần suy luận ngoài nguồn đặt vào "inference"):\n${fence(question.slice(0, 1000))}`;
+}
+
+/** Validate assistant claims against the retrieved sources (any of them). */
+export function validateAssistant(out: AssistantOutput, sources: AiSourceDoc[]): { output: AssistantOutput; dropped: number } {
+  const byId = new Map(sources.map((s) => [s.sourceId, s]));
+  let dropped = 0;
+  const answer = out.answer.filter((c) => {
+    const ok = c.evidence.every((e) => quoteFound(e.quote, byId.get(e.sourceId)));
+    if (!ok) dropped++;
+    return ok;
+  });
+  return { output: { ...out, answer, insufficientEvidence: out.insufficientEvidence || answer.length === 0 }, dropped };
+}
+
+/** Deterministic keyword retrieval (MVP): folded-token overlap with title boost. */
+export function keywordRank<T extends { title: string; text: string }>(query: string, docs: T[], k = 8): T[] {
+  const fold = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D").toLowerCase();
+  const terms = [...new Set(fold(query).split(/[^a-z0-9/]+/).filter((t) => t.length >= 2))];
+  if (!terms.length) return [];
+  return docs
+    .map((d) => {
+      const title = fold(d.title);
+      const body = fold(d.text);
+      let score = 0;
+      for (const t of terms) {
+        if (title.includes(t)) score += 3;
+        if (body.includes(t)) score += 1;
+      }
+      return { d, score };
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, k)
+    .map((x) => x.d);
+}

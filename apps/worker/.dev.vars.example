@@ -1,0 +1,4 @@
+# Copy to .dev.vars for `npm run dev:worker`. Never commit .dev.vars.
+DEV_AUTH_BYPASS=true
+# GEMINI_API_KEY=...            # optional: real Gemini calls locally (set GEMINI_ENABLED in wrangler env too)
+# GCP_SERVICE_ACCOUNT_JSON=...  # optional: use real Firestore instead of the in-memory store

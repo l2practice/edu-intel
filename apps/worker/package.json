@@ -1,0 +1,20 @@
+{
+  "name": "@eduintel/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --env local",
+    "deploy:dry": "wrangler deploy --dry-run --outdir dist",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@eduintel/shared": "0.1.0",
+    "jose": "^6.1.0",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "4.20260702.1",
+    "wrangler": "^4.50.0"
+  }
+}

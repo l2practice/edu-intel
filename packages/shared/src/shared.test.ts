@@ -249,6 +249,11 @@ describe("reminders", () => {
     // After the event day passes, nothing is delivered.
     expect(dueReminders(pending, new Date("2026-12-08T03:00:00Z"))).toEqual([]);
   });
+  it("does not create reminders already in the past when a document first arrives", () => {
+    const plan = planReminders(desiredReminders(ev, rule), [], new Date("2026-11-29T05:00:00Z"));
+    // 30 (7 Nov) and 14 (23 Nov) are past; 7, 3, 1, 0 remain.
+    expect(plan.create.map((r) => r.offsetDays)).toEqual([7, 3, 1, 0]);
+  });
   it("different provision dates produce separate keys", () => {
     const a = desiredReminders({ ...ev, id: "ev_prov5", type: "effective" }, rule);
     const b = desiredReminders(ev, rule);

@@ -54,13 +54,17 @@ export interface ReminderPlan {
  * never re-created (idempotent), so recomputing after an amendment can't double-notify for
  * the same key; a moved date produces an update of the still-pending key.
  */
-export function planReminders(desired: Reminder[], existing: Reminder[]): ReminderPlan {
+export function planReminders(desired: Reminder[], existing: Reminder[], now?: Date): ReminderPlan {
   const ex = new Map(existing.map((r) => [r.id, r]));
   const want = new Map(desired.map((r) => [r.id, r]));
   const plan: ReminderPlan = { create: [], update: [], cancel: [] };
   for (const [id, r] of want) {
     const cur = ex.get(id);
-    if (!cur) plan.create.push(r);
+    // A reminder whose time already passed when it is first created was not "missed" by an
+    // outage — the document simply arrived late. Don't create it (catch-up is for outages).
+    if (!cur) {
+      if (!now || Date.parse(r.fireAt) >= now.getTime()) plan.create.push(r);
+    }
     else if (cur.status === "pending" && (cur.fireAt !== r.fireAt || cur.eventDate !== r.eventDate)) plan.update.push({ ...cur, fireAt: r.fireAt, eventDate: r.eventDate });
     else if (cur.status === "cancelled") plan.update.push({ ...r });
   }

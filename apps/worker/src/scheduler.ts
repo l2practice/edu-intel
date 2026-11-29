@@ -1,0 +1,177 @@
+import {
+  deriveSyncState,
+  diffDays,
+  dueReminders,
+  type Item,
+  type Notification,
+  type Preferences,
+  type Reminder,
+  type ReminderRule,
+  type Source,
+  type SourceState,
+  supersededReminders,
+  vnDateOf,
+} from "@eduintel/shared";
+import { type Env, intVar } from "./env";
+import { analyzeItems } from "./gemini";
+import { emptyState, runSource } from "./ingest";
+import { COL, type DocStore, PreconditionFailed, type WriteOp } from "./store/types";
+
+export const SUPPORTED_ADAPTERS: Source["adapter"][] = ["rss", "congbao_list"];
+
+/**
+ * Global lease so overlapping cron invocations (or a manual refresh during a cron) never process
+ * the same work twice. CAS on the lease doc's version makes acquisition atomic.
+ */
+export async function acquireLease(store: DocStore, name: string, holder: string, ttlMs: number, now: Date): Promise<boolean> {
+  const cur = await store.get<{ holder: string; until: string }>(COL.leases, name);
+  if (cur && Date.parse(cur.data.until) > now.getTime() && cur.data.holder !== holder) return false;
+  try {
+    await store.cas(COL.leases, name, cur?.version ?? null, { holder, until: new Date(now.getTime() + ttlMs).toISOString() });
+    return true;
+  } catch (e) {
+    if (e instanceof PreconditionFailed) return false;
+    throw e;
+  }
+}
+
+export async function releaseLease(store: DocStore, name: string, holder: string): Promise<void> {
+  const cur = await store.get<{ holder: string; until: string }>(COL.leases, name);
+  if (cur?.data.holder !== holder) return;
+  try {
+    await store.cas(COL.leases, name, cur.version, { holder, until: new Date(0).toISOString() });
+  } catch {
+    /* someone else took over; fine */
+  }
+}
+
+export async function loadPrefs(store: DocStore, uid: string): Promise<Preferences> {
+  const p = await store.get<Preferences>(COL.prefs(uid), "preferences");
+  return p?.data ?? { uid, lastGlanceVisitAt: null, reminderOffsets: [30, 14, 7, 3, 1, 0], allowCloudAiForInternal: false, aiPrivacyAcknowledgedAt: null, theme: "system" };
+}
+
+export function ruleFromPrefs(uid: string, prefs: Preferences): ReminderRule {
+  return {
+    uid,
+    eventTypes: ["effective", "provision_effective", "transitional_deadline", "report_deadline", "expiry"],
+    offsetsDays: prefs.reminderOffsets,
+    channels: ["in_app"],
+    enabled: true,
+  };
+}
+
+export async function loadSources(store: DocStore): Promise<{ sources: Source[]; states: Map<string, SourceState> }> {
+  const sources = await store.query<Source>(COL.sources, { limit: 200 });
+  const states = await store.getMany<SourceState>(COL.sourceState, sources.map((s) => s.id));
+  return { sources, states };
+}
+
+/** Fair selection: enabled + supported + due, oldest nextDueAt first, bounded batch. */
+export function pickDue(sources: Source[], states: Map<string, SourceState>, now: Date, batch: number): Source[] {
+  return sources
+    .filter((s) => s.enabled && SUPPORTED_ADAPTERS.includes(s.adapter) && s.verification !== "blocked" && s.verification !== "disabled")
+    .filter((s) => {
+      const st = states.get(s.id);
+      return !st?.nextDueAt || Date.parse(st.nextDueAt) <= now.getTime();
+    })
+    .sort((a, b) => (states.get(a.id)?.nextDueAt ?? "").localeCompare(states.get(b.id)?.nextDueAt ?? ""))
+    .slice(0, batch);
+}
+
+/** Verification transitions: verified only after a real successful fetch with items. */
+export function nextVerification(s: Source, st: SourceState, outcome: { ok: boolean; itemsSeen: number; httpStatus: number | null }): Source["verification"] {
+  if (outcome.ok && outcome.itemsSeen > 0) return "verified";
+  if (outcome.httpStatus === 403 || outcome.httpStatus === 401) return "blocked";
+  if (st.consecutiveErrors >= 3) return "failing";
+  return s.verification;
+}
+
+export async function processSource(store: DocStore, env: Env, source: Source, state: SourceState | undefined, now: Date, runner: "worker_cron" | "worker_manual" | "python_collector" | "local_cli", body?: string, fetchImpl?: typeof fetch) {
+  const prefs = await loadPrefs(store, env.OWNER_UID);
+  const out = await runSource(store, source, state ?? emptyState(source.id), { now, runner, rule: ruleFromPrefs(env.OWNER_UID, prefs), body, fetchImpl });
+  const verification = nextVerification(source, out.state, { ok: out.check.outcome === "ok" || out.check.outcome === "partial" || out.check.outcome === "not_modified", itemsSeen: out.check.itemsSeen || (out.check.outcome === "not_modified" ? 1 : 0), httpStatus: out.check.httpStatus });
+  const ops: WriteOp[] = [
+    { type: "set", col: COL.sourceState, id: source.id, data: { ...out.state, lease: null } as unknown as Record<string, unknown> },
+    { type: "set", col: COL.sourceChecks, id: out.check.id.replace(/[^A-Za-z0-9_-]/g, "-"), data: out.check as unknown as Record<string, unknown> },
+  ];
+  if (verification !== source.verification) ops.push({ type: "merge", col: COL.sources, id: source.id, data: { verification } });
+  await store.commit(ops);
+  return out;
+}
+
+export async function deliverReminders(store: DocStore, uid: string, now: Date): Promise<number> {
+  const pending = await store.query<Reminder>(COL.reminders(uid), { where: [["status", "==", "pending"], ["fireAt", "<=", now.toISOString()]], orderBy: [{ field: "fireAt" }], limit: 100 });
+  const due = dueReminders(pending, now);
+  const superseded = supersededReminders(pending, due, now);
+  if (!due.length && !superseded.length) return 0;
+  const items = await store.getMany<Item>(COL.items, due.map((r) => r.itemId));
+  const ops: WriteOp[] = [];
+  for (const r of due) {
+    const it = items.get(r.itemId);
+    // Days left computed from today, not from the offset (a late reminder must not say "còn 14 ngày").
+    const left = diffDays(vnDateOf(now), r.eventDate);
+    const when = left <= 0 ? "hôm nay" : `còn ${left} ngày`;
+    const n: Notification = {
+      id: r.id, uid, createdAt: now.toISOString(),
+      title: `${it?.legal?.identity.number ?? "Văn bản"}: mốc ${r.eventDate.split("-").reverse().join("/")} (${when})`,
+      body: `${it?.title ?? r.itemId}${r.late ? " — nhắc trễ do hệ thống gián đoạn" : ""}`.slice(0, 1000),
+      itemId: r.itemId, reminderId: r.id, readAt: null,
+    };
+    // Notification id = reminder key ⇒ "create" fails if it already exists (no double notify).
+    if (await store.createIfAbsent(COL.notifications(uid), n.id, n as unknown as Record<string, unknown>)) {
+      ops.push({ type: "merge", col: COL.reminders(uid), id: r.id, data: { status: "delivered", deliveredAt: now.toISOString(), late: r.late } });
+    }
+  }
+  for (const id of superseded) ops.push({ type: "merge", col: COL.reminders(uid), id, data: { status: "cancelled" } });
+  if (ops.length) await store.commit(ops);
+  return due.length;
+}
+
+export interface CronReport {
+  leased: boolean;
+  processed: { sourceId: string; outcome: string; itemsNew: number; error: string | null }[];
+  reminders: number;
+  ai: string | null;
+}
+
+/** One bounded cron tick. Safe to run concurrently (lease) and repeatedly (idempotent). */
+export async function cronTick(store: DocStore, env: Env, now: Date, fetchImpl?: typeof fetch): Promise<CronReport> {
+  const holder = `cron-${now.getTime()}-${Math.random().toString(36).slice(2, 8)}`;
+  const report: CronReport = { leased: false, processed: [], reminders: 0, ai: null };
+  if (!(await acquireLease(store, "scheduler", holder, 4 * 60_000, now))) return report;
+  report.leased = true;
+  try {
+    const { sources, states } = await loadSources(store);
+    const batch = intVar(env.SCHEDULER_BATCH, 2, 1, 6);
+    for (const s of pickDue(sources, states, now, batch)) {
+      const out = await processSource(store, env, s, states.get(s.id), now, "worker_cron", undefined, fetchImpl);
+      report.processed.push({ sourceId: s.id, outcome: out.check.outcome, itemsNew: out.check.itemsNew, error: out.check.error });
+    }
+    report.reminders = await deliverReminders(store, env.OWNER_UID, now);
+    // AI queue: a few relevant, unanalysed public items per tick (quota-guarded inside).
+    const candidates = await store.query<Item>(COL.items, { where: [["aiAnalyzedAt", "==", null]], orderBy: [{ field: "collectedAt", dir: "desc" }], limit: 12 });
+    const relevant = candidates.filter((i) => i.relevance >= 0.3).slice(0, 6);
+    if (relevant.length) {
+      const r = await analyzeItems(store, env, relevant, { now, uid: env.OWNER_UID, fetchImpl, maxCalls: 1 });
+      report.ai = r.stoppedReason ?? `analyzed ${r.analyzed.length}, cached ${r.cached.length}, failed ${r.failed.length}`;
+    }
+  } finally {
+    await releaseLease(store, "scheduler", holder);
+  }
+  return report;
+}
+
+export function sourceSync(s: Source, st: SourceState | undefined, now: Date) {
+  return {
+    state: s.enabled
+      ? deriveSyncState({ now, cadenceMinutes: s.cadenceMinutes, lastAttemptAt: st?.lastAttemptAt ?? null, lastSuccessAt: st?.lastSuccessAt ?? null, lastError: st?.lastError ?? null })
+      : ("never_synced" as const),
+    lastSuccessAt: st?.lastSuccessAt ?? null,
+    lastAttemptAt: st?.lastAttemptAt ?? null,
+    lastNewContentAt: st?.lastNewContentAt ?? null,
+    nextScheduledAt: s.enabled ? (st?.nextDueAt ?? null) : null,
+    message: st?.lastError ?? null,
+    sourcesTotal: 1,
+    sourcesFailing: st?.lastError ? 1 : 0,
+  };
+}

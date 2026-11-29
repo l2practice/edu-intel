@@ -1,0 +1,36 @@
+# EduIntel API Worker — Cloudflare Workers FREE plan.
+# Secrets are NOT here. Set them with `wrangler secret put <NAME>` (see docs/DEPLOY.md).
+name = "eduintel-api"
+main = "src/index.ts"
+compatibility_date = "2025-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Every 30 minutes (UTC). Each tick processes ≤ SCHEDULER_BATCH sources, so with 2 per tick
+# ~96 source checks/day are possible — enough for the per-source cadences in the registry.
+# Vietnam time = UTC+7; schedules are cadence-based, not wall-clock based.
+[triggers]
+crons = ["*/30 * * * *"]
+
+[vars]
+ENVIRONMENT = "production"
+FIREBASE_PROJECT_ID = "REPLACE_WITH_FIREBASE_PROJECT_ID"
+OWNER_UID = "REPLACE_WITH_OWNER_FIREBASE_UID"
+ALLOWED_ORIGIN = "https://REPLACE.pages.dev"
+GEMINI_MODEL = "gemini-2.5-flash-lite"
+GEMINI_ENABLED = "false"
+QUOTA_MAX_CALLS_PER_DAY = "200"
+QUOTA_MAX_INPUT_TOKENS_PER_DAY = "400000"
+SCHEDULER_BATCH = "2"
+DRIVE_REDIRECT_URI = "https://eduintel-api.REPLACE.workers.dev/api/drive/callback"
+
+[env.local]
+name = "eduintel-api-local"
+[env.local.vars]
+ENVIRONMENT = "local"
+FIREBASE_PROJECT_ID = "demo-eduintel"
+OWNER_UID = "local-owner"
+ALLOWED_ORIGIN = "http://localhost:5173"
+GEMINI_MODEL = "gemini-2.5-flash-lite"
+GEMINI_ENABLED = "false"
+SCHEDULER_BATCH = "2"
+# DEV_AUTH_BYPASS="true" may be set in .dev.vars for local runs only (refused in production).

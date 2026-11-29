@@ -1,0 +1,668 @@
+import {
+  type AiSourceDoc,
+  AssistantOutput,
+  aggregateSync,
+  assistantResponseSchema,
+  buildAssistantPrompt,
+  canSpend,
+  desiredReminders,
+  emptyCounter,
+  estimateTokens,
+  type Evidence,
+  type Item,
+  keywordRank,
+  type LegalEvent,
+  type Notification,
+  parseModelJson,
+  planReminders,
+  type Preferences,
+  PrivateDocument,
+  quotaWindow,
+  type ReadState,
+  type Reminder,
+  SCHEMA_VERSION,
+  SEED_SOURCES,
+  Source,
+  SYSTEM_INSTRUCTION,
+  type SourceState,
+  type SyncStatus,
+  sha256Hex,
+  type Task,
+  TaskInput,
+  type UsageCounter,
+  validateAssistant,
+  validateUpload,
+  vnDateOf,
+  addDays,
+} from "@eduintel/shared";
+import { z } from "zod";
+import { requireOwner } from "./auth";
+import { hmacVerify } from "./crypto";
+import * as drive from "./drive";
+import type { Env } from "./env";
+import { aiConfigured, analyzeItems, quotaPolicy, sourceDocFor, validateModel } from "./gemini";
+import { HttpError, json, readJson } from "./http";
+import { emptyState } from "./ingest";
+import { loadPrefs, loadSources, processSource, ruleFromPrefs, sourceSync, SUPPORTED_ADAPTERS } from "./scheduler";
+import { COL, type DocStore, type WriteOp } from "./store/types";
+
+export interface Ctx {
+  req: Request;
+  env: Env;
+  store: DocStore;
+  url: URL;
+  now: Date;
+  fetchImpl?: typeof fetch;
+}
+
+type Handler = (c: Ctx, params: Record<string, string>, uid: string) => Promise<Response>;
+interface Route {
+  method: string;
+  pattern: RegExp;
+  keys: string[];
+  handler: Handler;
+  auth: "owner" | "none" | "collector";
+}
+
+const routes: Route[] = [];
+function route(method: string, path: string, handler: Handler, auth: Route["auth"] = "owner") {
+  const keys: string[] = [];
+  const pattern = new RegExp(`^${path.replace(/:([a-zA-Z]+)/g, (_, k: string) => (keys.push(k), "([A-Za-z0-9_.-]+)"))}$`);
+  routes.push({ method, pattern, keys, handler, auth });
+}
+
+export async function dispatch(c: Ctx): Promise<Response> {
+  for (const r of routes) {
+    if (r.method !== c.req.method) continue;
+    const m = r.pattern.exec(c.url.pathname);
+    if (!m) continue;
+    const params = Object.fromEntries(r.keys.map((k, i) => [k, m[i + 1]!]));
+    let uid = "";
+    if (r.auth === "owner") uid = (await requireOwner(c.req, c.env)).uid;
+    return r.handler(c, params, uid);
+  }
+  throw new HttpError(404, "not_found");
+}
+
+const audit = (actor: "owner" | "system" | "collector", action: string, target: string | null, detail: string | null, now: Date): WriteOp => {
+  const id = `${now.toISOString()}_${Math.random().toString(36).slice(2, 8)}`.replace(/[^A-Za-z0-9_-]/g, "-");
+  return { type: "set", col: COL.audit, id, data: { id, at: now.toISOString(), actor, action, target, detail } };
+};
+
+// ───────────────────────── Health & status ─────────────────────────
+
+route("GET", "/api/health", async (c) => json({ ok: true, environment: c.env.ENVIRONMENT, time: c.now.toISOString() }), "none");
+
+const SCOPE_FILTERS: Record<string, (s: Source) => boolean> = {
+  glance: () => true,
+  news: (s) => s.type === "news",
+  national_policy: (s) => s.region === "national" && (s.type === "legal_gazette" || s.type === "ministry"),
+  legal: (s) => s.type === "legal_gazette" || s.type === "ministry" || s.type === "province",
+  dong_nai: (s) => s.region === "dong_nai",
+  universities: (s) => s.type === "university",
+  sources: () => true,
+};
+
+async function scopeStatuses(c: Ctx): Promise<Record<string, SyncStatus>> {
+  const { sources, states } = await loadSources(c.store);
+  const enabled = sources.filter((s) => s.enabled && SUPPORTED_ADAPTERS.includes(s.adapter));
+  const out: Record<string, SyncStatus> = {};
+  for (const [scope, f] of Object.entries(SCOPE_FILTERS)) {
+    out[scope] = aggregateSync(scope as SyncStatus["scope"], enabled.filter(f).map((s) => sourceSync(s, states.get(s.id), c.now)));
+  }
+  const pendingAi = (await c.store.query<Item>(COL.items, { where: [["aiAnalyzedAt", "==", null]], limit: 50 })).filter((i) => i.relevance >= 0.3).length;
+  const usage = await c.store.get<UsageCounter>(COL.usage, emptyCounter(quotaPolicy(c.env), c.now).id);
+  const cfg = aiConfigured(c.env);
+  out.ai = {
+    scope: "ai",
+    state: !cfg.ok ? "never_synced" : usage?.data.blockedUntil && Date.parse(usage.data.blockedUntil) > c.now.getTime() ? "failed" : pendingAi > 0 ? "ai_pending" : "fresh",
+    lastSuccessAt: null,
+    lastAttemptAt: null,
+    lastNewContentAt: null,
+    nextScheduledAt: null,
+    message: !cfg.ok ? cfg.reason : pendingAi ? `${pendingAi} mục chờ phân tích` : null,
+    sourcesTotal: null,
+    sourcesFailing: null,
+  };
+  return out;
+}
+
+route("GET", "/api/status", async (c) => json({ asOf: c.now.toISOString(), scopes: await scopeStatuses(c) }));
+
+// ───────────────────────── Glance ─────────────────────────
+
+const WINDOWS: Record<string, number> = { "24h": 24, "7d": 168, "30d": 720 };
+
+route("GET", "/api/glance", async (c, _p, uid) => {
+  const win = c.url.searchParams.get("window") ?? "24h";
+  const since = win === "today" ? new Date(Date.parse(`${vnDateOf(c.now)}T00:00:00+07:00`)).toISOString() : new Date(c.now.getTime() - (WINDOWS[win] ?? 24) * 3_600_000).toISOString();
+  const prefs = await loadPrefs(c.store, uid);
+  const recent = await c.store.query<Item>(COL.items, { where: [["collectedAt", ">=", since]], orderBy: [{ field: "collectedAt", dir: "desc" }], limit: 100 });
+  const reads = await c.store.getMany<ReadState>(COL.readStates(uid), recent.map((i) => i.id));
+  const nowMs = c.now.getTime();
+  const visible = recent.filter((i) => {
+    const s = reads.get(i.id)?.snoozedUntil;
+    return !s || Date.parse(s) <= nowMs;
+  });
+  const newSince = prefs.lastGlanceVisitAt ? visible.filter((i) => i.collectedAt > prefs.lastGlanceVisitAt!) : visible;
+  const unread = visible.filter((i) => !reads.get(i.id)?.readAt);
+  const today = vnDateOf(c.now);
+  const upcoming = await c.store.query<LegalEvent>(COL.legalEvents, { where: [["date", ">=", today], ["date", "<=", addDays(today, 90)]], orderBy: [{ field: "date" }], limit: 40 });
+  const evItems = await c.store.getMany<Item>(COL.items, upcoming.map((e) => e.itemId));
+  const upcomingOut = upcoming
+    .filter((e) => e.type !== "issued" && e.type !== "published")
+    .map((e) => ({ ...e, itemTitle: evItems.get(e.itemId)?.title ?? null, number: evItems.get(e.itemId)?.legal?.identity.number ?? null }));
+  const urgent = upcomingOut.filter((e) => e.date <= addDays(today, 7));
+  const briefing = await buildBriefing(c, visible.slice(0, 40));
+  return json({
+    asOf: c.now.toISOString(),
+    window: win,
+    since,
+    lastVisitAt: prefs.lastGlanceVisitAt,
+    counts: { newSinceVisit: newSince.length, unread: unread.length, inWindow: visible.length, urgent: urgent.length },
+    newSinceVisit: newSince.slice(0, 30).map((i) => withRead(i, reads.get(i.id))),
+    byRegion: {
+      national: visible.filter((i) => i.region === "national").slice(0, 10).map((i) => withRead(i, reads.get(i.id))),
+      dong_nai: visible.filter((i) => i.region === "dong_nai").slice(0, 10).map((i) => withRead(i, reads.get(i.id))),
+      university: visible.filter((i) => i.kind === "university_notice").slice(0, 10).map((i) => withRead(i, reads.get(i.id))),
+    },
+    urgent,
+    upcoming: upcomingOut.slice(0, 20),
+    briefing,
+    sync: (await scopeStatuses(c)).glance,
+  });
+});
+
+/** Never auto-marks anything read. Stores the snapshot time the client actually rendered. */
+route("POST", "/api/glance/visit", async (c, _p, uid) => {
+  const b = z.object({ asOf: z.string().datetime() }).parse(await readJson(c.req));
+  if (Date.parse(b.asOf) > c.now.getTime() + 60_000) throw new HttpError(400, "future_asof");
+  const prefs = await loadPrefs(c.store, uid);
+  if (prefs.lastGlanceVisitAt && prefs.lastGlanceVisitAt >= b.asOf) return json({ lastGlanceVisitAt: prefs.lastGlanceVisitAt });
+  await c.store.commit([{ type: "set", col: COL.prefs(uid), id: "preferences", data: { ...prefs, lastGlanceVisitAt: b.asOf } }]);
+  return json({ lastGlanceVisitAt: b.asOf });
+});
+
+function withRead(i: Item, r: ReadState | undefined) {
+  return { ...i, read: !!r?.readAt, saved: !!r?.saved, pinned: !!r?.pinned, snoozedUntil: r?.snoozedUntil ?? null };
+}
+
+/** Deterministic briefing from validated AI claims (no extra AI call, no unverified text). */
+async function buildBriefing(c: Ctx, items: Item[]) {
+  const analysed = items.filter((i) => i.analysisId).sort((a, b) => b.relevance - a.relevance).slice(0, 6);
+  if (!analysed.length) return { generatedAt: c.now.toISOString(), points: [], note: aiConfigured(c.env).ok ? "Chưa có mục nào được AI phân tích trong khoảng thời gian này" : "AI chưa được cấu hình — chỉ hiển thị dữ liệu thu thập" };
+  const analyses = await c.store.getMany<{ output: { summary: { text: string; evidence: { sourceId: string; quote: string }[] }[]; relevance: { level: string } } }>(COL.analyses, analysed.map((i) => i.analysisId!));
+  const points = analysed.flatMap((i) => {
+    const a = analyses.get(i.analysisId!);
+    const first = a?.output.summary[0];
+    if (!first || a.output.relevance.level === "none") return [];
+    return [{ text: first.text, itemId: i.id, title: i.title, url: i.canonicalUrl, sourceId: i.sourceId, quote: first.evidence[0]?.quote ?? null, relevance: a.output.relevance.level }];
+  });
+  return { generatedAt: c.now.toISOString(), points, note: null };
+}
+
+// ───────────────────────── Items ─────────────────────────
+
+route("GET", "/api/items", async (c, _p, uid) => {
+  const sp = c.url.searchParams;
+  const limit = Math.min(Number(sp.get("limit") ?? 30) || 30, 100);
+  const where: [string, "==", unknown][] = [];
+  const kind = sp.get("kind");
+  if (kind) where.push(["kind", "==", kind]);
+  const region = sp.get("region");
+  if (region) where.push(["region", "==", region]);
+  const cursor = sp.get("cursor");
+  const rows = await c.store.query<Item>(COL.items, { where, orderBy: [{ field: "collectedAt", dir: "desc" }, { field: "id", dir: "desc" }], limit: limit + 1, startAfter: cursor ? cursor.split("|") : undefined });
+  const page = rows.slice(0, limit);
+  const reads = await c.store.getMany<ReadState>(COL.readStates(uid), page.map((i) => i.id));
+  let out = page.map((i) => withRead(i, reads.get(i.id)));
+  const q = sp.get("q");
+  if (q) out = keywordRank(q, out.map((i) => ({ ...i, text: `${i.excerpt ?? ""} ${i.legal?.identity.number ?? ""}` })), limit);
+  if (sp.get("unread") === "1") out = out.filter((i) => !i.read);
+  if (sp.get("saved") === "1") out = out.filter((i) => i.saved);
+  const last = page.at(-1);
+  return json({ items: out, nextCursor: rows.length > limit && last ? `${last.collectedAt}|${last.id}` : null, asOf: c.now.toISOString() });
+});
+
+route("GET", "/api/items/:id", async (c, p, uid) => {
+  const it = await c.store.get<Item>(COL.items, p.id!);
+  if (!it) throw new HttpError(404, "not_found");
+  const [evidence, events, versions, read] = await Promise.all([
+    c.store.query<Evidence>(COL.evidence, { where: [["itemId", "==", p.id]], limit: 30 }),
+    c.store.query<LegalEvent>(COL.legalEvents, { where: [["itemId", "==", p.id]], limit: 30 }),
+    c.store.query(COL.versions, { where: [["itemId", "==", p.id]], limit: 20 }),
+    c.store.get<ReadState>(COL.readStates(uid), p.id!),
+  ]);
+  const analysis = it.data.analysisId ? await c.store.get(COL.analyses, it.data.analysisId) : null;
+  return json({ item: withRead(it.data, read?.data), evidence, events, versions, analysis: analysis?.data ?? null });
+});
+
+route("POST", "/api/items/:id/state", async (c, p, uid) => {
+  const b = z.object({ read: z.boolean().optional(), saved: z.boolean().optional(), pinned: z.boolean().optional(), snoozedUntil: z.string().datetime().nullable().optional() }).parse(await readJson(c.req));
+  const cur = (await c.store.get<ReadState>(COL.readStates(uid), p.id!))?.data ?? { uid, itemId: p.id!, readAt: null, saved: false, pinned: false, snoozedUntil: null };
+  const next: ReadState = {
+    ...cur,
+    readAt: b.read === undefined ? cur.readAt : b.read ? cur.readAt ?? c.now.toISOString() : null,
+    saved: b.saved ?? cur.saved,
+    pinned: b.pinned ?? cur.pinned,
+    snoozedUntil: b.snoozedUntil === undefined ? cur.snoozedUntil : b.snoozedUntil,
+  };
+  await c.store.commit([{ type: "set", col: COL.readStates(uid), id: p.id!, data: next as unknown as Record<string, unknown> }]);
+  return json(next);
+});
+
+/** Explicit action only; bounded list of IDs the client is currently showing. */
+route("POST", "/api/items/mark-read", async (c, _p, uid) => {
+  const b = z.object({ ids: z.array(z.string().max(80)).min(1).max(200) }).parse(await readJson(c.req));
+  const cur = await c.store.getMany<ReadState>(COL.readStates(uid), b.ids);
+  const ops: WriteOp[] = b.ids.filter((id) => !cur.get(id)?.readAt).map((id) => ({ type: "set", col: COL.readStates(uid), id, data: { uid, itemId: id, saved: false, pinned: false, snoozedUntil: null, ...cur.get(id), readAt: c.now.toISOString() } }));
+  if (ops.length) await c.store.commit(ops);
+  return json({ marked: ops.length });
+});
+
+route("GET", "/api/saved", async (c, _p, uid) => {
+  const rs = await c.store.query<ReadState>(COL.readStates(uid), { where: [["saved", "==", true]], limit: 100 });
+  const items = await c.store.getMany<Item>(COL.items, rs.map((r) => r.itemId));
+  return json({ items: rs.flatMap((r) => (items.get(r.itemId) ? [withRead(items.get(r.itemId)!, r)] : [])), asOf: c.now.toISOString() });
+});
+
+// ───────────────────────── Legal matrix ─────────────────────────
+
+route("GET", "/api/legal/events", async (c) => {
+  const today = vnDateOf(c.now);
+  const from = c.url.searchParams.get("from") ?? addDays(today, -30);
+  const to = c.url.searchParams.get("to") ?? addDays(today, 180);
+  const events = await c.store.query<LegalEvent>(COL.legalEvents, { where: [["date", ">=", from], ["date", "<=", to]], orderBy: [{ field: "date" }], limit: 300 });
+  const items = await c.store.getMany<Item>(COL.items, events.map((e) => e.itemId));
+  return json({ from, to, events, items: Object.fromEntries(items), asOf: c.now.toISOString(), sync: (await scopeStatuses(c)).legal });
+});
+
+route("POST", "/api/legal/events/:id/confirm", async (c, p, uid) => {
+  const b = z.object({ decision: z.enum(["confirm", "reject"]) }).parse(await readJson(c.req));
+  const ev = await c.store.get<LegalEvent>(COL.legalEvents, p.id!);
+  if (!ev) throw new HttpError(404, "not_found");
+  if (b.decision === "confirm" && ev.data.evidenceIds.length === 0) throw new HttpError(400, "no_evidence", "Không thể xác nhận mốc không có bằng chứng");
+  const next: LegalEvent = { ...ev.data, verification: b.decision === "confirm" ? "owner_confirmed" : "rejected", needsOwnerReview: false, updatedAt: c.now.toISOString() };
+  const prefs = await loadPrefs(c.store, uid);
+  const existing = await c.store.query<Reminder>(COL.reminders(uid), { where: [["eventId", "==", ev.data.id]], limit: 50 });
+  const plan = planReminders(desiredReminders(next, ruleFromPrefs(uid, prefs)), existing, c.now);
+  const ops: WriteOp[] = [{ type: "set", col: COL.legalEvents, id: next.id, data: next as unknown as Record<string, unknown> }];
+  for (const r of [...plan.create, ...plan.update]) ops.push({ type: "set", col: COL.reminders(uid), id: r.id, data: r as unknown as Record<string, unknown> });
+  for (const id of plan.cancel) ops.push({ type: "merge", col: COL.reminders(uid), id, data: { status: "cancelled" } });
+  ops.push(audit("owner", `legal_event_${b.decision}`, next.id, null, c.now));
+  await c.store.commit(ops);
+  return json({ event: next, remindersCreated: plan.create.length, remindersCancelled: plan.cancel.length });
+});
+
+/** ICS export of evidenced events (date-only, all-day, Asia/Ho_Chi_Minh semantics). */
+route("GET", "/api/legal/ics", async (c) => {
+  const today = vnDateOf(c.now);
+  const events = await c.store.query<LegalEvent>(COL.legalEvents, { where: [["date", ">=", addDays(today, -7)]], orderBy: [{ field: "date" }], limit: 300 });
+  const items = await c.store.getMany<Item>(COL.items, events.map((e) => e.itemId));
+  const esc = (s: string) => s.replace(/[\\;,]/g, (m) => `\\${m}`).replace(/\n/g, "\\n");
+  const stamp = c.now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+  const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//EduIntel//VI", "CALSCALE:GREGORIAN", "X-WR-TIMEZONE:Asia/Ho_Chi_Minh"];
+  for (const e of events.filter((x) => x.verification === "source_stated" || x.verification === "owner_confirmed")) {
+    const it = items.get(e.itemId);
+    const d = e.date.replace(/-/g, "");
+    const nd = addDays(e.date, 1).replace(/-/g, "");
+    lines.push("BEGIN:VEVENT", `UID:${e.id}@eduintel`, `DTSTAMP:${stamp}`, `DTSTART;VALUE=DATE:${d}`, `DTEND;VALUE=DATE:${nd}`, `SUMMARY:${esc(e.label)}`, `DESCRIPTION:${esc(`${it?.title ?? ""}\n${it?.canonicalUrl ?? ""}`)}`, "END:VEVENT");
+  }
+  lines.push("END:VCALENDAR");
+  return new Response(lines.join("\r\n"), { headers: { "Content-Type": "text/calendar; charset=utf-8", "Content-Disposition": 'attachment; filename="eduintel.ics"', "Cache-Control": "no-store, private" } });
+});
+
+// ───────────────────────── Sources ─────────────────────────
+
+route("GET", "/api/sources", async (c) => {
+  const { sources, states } = await loadSources(c.store);
+  return json({
+    asOf: c.now.toISOString(),
+    sources: sources.map((s) => ({ ...s, state: states.get(s.id) ?? null, sync: sourceSync(s, states.get(s.id), c.now), adapterSupported: SUPPORTED_ADAPTERS.includes(s.adapter) })),
+  });
+});
+
+route("GET", "/api/sources/:id/checks", async (c, p) => {
+  const checks = await c.store.query(COL.sourceChecks, { where: [["sourceId", "==", p.id]], orderBy: [{ field: "startedAt", dir: "desc" }], limit: 20 });
+  return json({ checks });
+});
+
+/** Writes seed candidates that don't exist yet; never overwrites owner edits. */
+route("POST", "/api/sources/seed", async (c) => {
+  let created = 0;
+  for (const s of SEED_SOURCES) if (await c.store.createIfAbsent(COL.sources, s.id, s as unknown as Record<string, unknown>)) created++;
+  await c.store.commit([audit("owner", "sources_seed", null, `created ${created}`, c.now)]);
+  return json({ created, total: SEED_SOURCES.length });
+});
+
+const SourcePatch = Source.pick({ name: true, url: true, cadenceMinutes: true, enabled: true, allowedHosts: true, notes: true, relevanceFilter: true, trustTier: true, region: true }).partial();
+
+route("PATCH", "/api/sources/:id", async (c, p) => {
+  const patch = SourcePatch.parse(await readJson(c.req));
+  const cur = await c.store.get<Source>(COL.sources, p.id!);
+  if (!cur) throw new HttpError(404, "not_found");
+  const next = Source.parse({ ...cur.data, ...patch });
+  // Changing the URL or hosts invalidates prior verification.
+  if (patch.url && patch.url !== cur.data.url) next.verification = "candidate";
+  if (!next.allowedHosts.some((h) => new URL(next.url).hostname.endsWith(h))) throw new HttpError(400, "url_not_in_allowed_hosts");
+  await c.store.commit([{ type: "set", col: COL.sources, id: next.id, data: next as unknown as Record<string, unknown> }, audit("owner", "source_update", next.id, Object.keys(patch).join(","), c.now)]);
+  return json(next);
+});
+
+/** Manual refresh: throttled per source; runs one source inline (bounded). */
+route("POST", "/api/refresh", async (c) => {
+  const b = z.object({ sourceId: z.string().max(64).optional() }).parse(await readJson(c.req));
+  const { sources, states } = await loadSources(c.store);
+  const targets = b.sourceId ? sources.filter((s) => s.id === b.sourceId) : sources.filter((s) => s.enabled && SUPPORTED_ADAPTERS.includes(s.adapter));
+  if (!targets.length) throw new HttpError(404, "no_source");
+  const THROTTLE_MS = 10 * 60_000;
+  if (b.sourceId) {
+    const s = targets[0]!;
+    if (!SUPPORTED_ADAPTERS.includes(s.adapter)) throw new HttpError(400, "adapter_not_supported", `Adapter ${s.adapter} chưa được hỗ trợ`);
+    const st = states.get(s.id);
+    if (st?.lastAttemptAt && c.now.getTime() - Date.parse(st.lastAttemptAt) < THROTTLE_MS) {
+      return json({ queued: false, throttled: true, nextAllowedAt: new Date(Date.parse(st.lastAttemptAt) + THROTTLE_MS).toISOString() }, 429);
+    }
+    const out = await processSource(c.store, c.env, s, st, c.now, "worker_manual", undefined, c.fetchImpl);
+    return json({ ran: true, check: out.check });
+  }
+  // "Refresh all": mark due so the next cron ticks pick them up (fair, bounded). No unlimited calls.
+  const ops: WriteOp[] = [];
+  for (const s of targets) {
+    const st = states.get(s.id) ?? emptyState(s.id);
+    if (st.lastAttemptAt && c.now.getTime() - Date.parse(st.lastAttemptAt) < THROTTLE_MS) continue;
+    ops.push({ type: "set", col: COL.sourceState, id: s.id, data: { ...st, nextDueAt: c.now.toISOString() } as unknown as Record<string, unknown> });
+  }
+  if (ops.length) await c.store.commit(ops);
+  return json({ queued: ops.length, skippedThrottled: targets.length - ops.length, note: "Đã xếp hàng; lịch chạy (cron) sẽ xử lý theo lô nhỏ" });
+});
+
+/** Live test: fetch + parse only, nothing persisted except verification + check log. */
+route("POST", "/api/sources/:id/test", async (c, p) => {
+  const s = await c.store.get<Source>(COL.sources, p.id!);
+  if (!s) throw new HttpError(404, "not_found");
+  if (!SUPPORTED_ADAPTERS.includes(s.data.adapter)) return json({ ok: false, message: `Adapter ${s.data.adapter} chưa được hỗ trợ — chưa thể kiểm tra tự động` });
+  const st = (await c.store.get<SourceState>(COL.sourceState, p.id!))?.data;
+  const out = await processSource(c.store, c.env, s.data, st, c.now, "worker_manual", undefined, c.fetchImpl);
+  return json({ ok: out.check.outcome !== "error", check: out.check });
+});
+
+// ───────────────────────── Notifications ─────────────────────────
+
+route("GET", "/api/notifications", async (c, _p, uid) => {
+  const rows = await c.store.query<Notification>(COL.notifications(uid), { orderBy: [{ field: "createdAt", dir: "desc" }], limit: 50 });
+  return json({ notifications: rows, asOf: c.now.toISOString() });
+});
+
+route("POST", "/api/notifications/:id/read", async (c, p, uid) => {
+  await c.store.commit([{ type: "merge", col: COL.notifications(uid), id: p.id!, data: { readAt: c.now.toISOString() } }]);
+  return json({ ok: true });
+});
+
+route("GET", "/api/reminders", async (c, _p, uid) => {
+  const rows = await c.store.query<Reminder>(COL.reminders(uid), { where: [["status", "==", "pending"]], orderBy: [{ field: "fireAt" }], limit: 100 });
+  return json({ reminders: rows });
+});
+
+// ───────────────────────── Tasks ─────────────────────────
+
+route("GET", "/api/tasks", async (c, _p, uid) => {
+  const rows = await c.store.query<Task>(COL.tasks(uid), { orderBy: [{ field: "createdAt", dir: "desc" }], limit: 200 });
+  return json({ tasks: rows, asOf: c.now.toISOString() });
+});
+
+route("POST", "/api/tasks", async (c, _p, uid) => {
+  const b = TaskInput.parse(await readJson(c.req));
+  const id = `task_${crypto.randomUUID()}`;
+  const t: Task = { v: SCHEMA_VERSION, id, uid, title: b.title, notes: b.notes ?? null, dueDate: b.dueDate ?? null, priority: b.priority ?? "normal", status: b.status ?? "todo", snoozedUntil: null, evidenceItemIds: b.evidenceItemIds ?? [], origin: "owner", createdAt: c.now.toISOString(), updatedAt: c.now.toISOString() };
+  await c.store.commit([{ type: "set", col: COL.tasks(uid), id, data: t as unknown as Record<string, unknown> }]);
+  return json(t, 201);
+});
+
+route("PATCH", "/api/tasks/:id", async (c, p, uid) => {
+  const b = TaskInput.partial().extend({ snoozedUntil: z.string().datetime().nullable().optional() }).parse(await readJson(c.req));
+  const cur = await c.store.get<Task>(COL.tasks(uid), p.id!);
+  if (!cur) throw new HttpError(404, "not_found");
+  const next = { ...cur.data, ...b, updatedAt: c.now.toISOString() };
+  await c.store.commit([{ type: "set", col: COL.tasks(uid), id: p.id!, data: next as unknown as Record<string, unknown> }]);
+  return json(next);
+});
+
+route("DELETE", "/api/tasks/:id", async (c, p, uid) => {
+  await c.store.commit([{ type: "delete", col: COL.tasks(uid), id: p.id! }]);
+  return json({ ok: true });
+});
+
+// ───────────────────────── AI ─────────────────────────
+
+route("GET", "/api/ai/usage", async (c) => {
+  const policy = quotaPolicy(c.env);
+  const cur = (await c.store.get<UsageCounter>(COL.usage, emptyCounter(policy, c.now).id))?.data ?? emptyCounter(policy, c.now);
+  const cfg = aiConfigured(c.env);
+  return json({
+    configured: cfg.ok,
+    reason: cfg.ok ? null : cfg.reason,
+    model: c.env.GEMINI_MODEL,
+    policy,
+    window: quotaWindow(policy, c.now),
+    usage: cur,
+    canSpendNow: canSpend(cur, policy, 1000, c.now, cfg.ok),
+    note: "Số liệu là ước tính do ứng dụng tự đếm, không phải dữ liệu thanh toán của Google.",
+    asOf: c.now.toISOString(),
+  });
+});
+
+route("GET", "/api/ai/models", async (c) => json(await validateModel(c.env, c.fetchImpl)));
+
+route("POST", "/api/ai/analyze", async (c, _p, uid) => {
+  const b = z.object({ itemIds: z.array(z.string().max(80)).min(1).max(10) }).parse(await readJson(c.req));
+  const items = [...(await c.store.getMany<Item>(COL.items, b.itemIds)).values()];
+  const r = await analyzeItems(c.store, c.env, items, { now: c.now, uid, fetchImpl: c.fetchImpl, maxCalls: 2 });
+  return json(r);
+});
+
+route("POST", "/api/assistant", async (c) => {
+  const b = z.object({ question: z.string().min(3).max(1000) }).parse(await readJson(c.req));
+  // Retrieval over authorised public items only (private DNU docs are never included here).
+  const pool = await c.store.query<Item>(COL.items, { orderBy: [{ field: "collectedAt", dir: "desc" }], limit: 300 });
+  const ranked = keywordRank(b.question, pool.map((i) => ({ ...i, text: `${i.excerpt ?? ""} ${i.legal?.identity.number ?? ""} ${i.topics.join(" ")}` })), 6);
+  const docs: AiSourceDoc[] = await Promise.all(ranked.map((i) => sourceDocFor(c.store, i)));
+  const retrieved = ranked.map((i) => ({ itemId: i.id, title: i.title, url: i.canonicalUrl }));
+  const cfg = aiConfigured(c.env);
+  if (!cfg.ok || !docs.length) return json({ mode: "retrieval_only", reason: !cfg.ok ? cfg.reason : "Không tìm thấy tài liệu liên quan", retrieved, answer: null });
+  const prompt = buildAssistantPrompt(b.question, docs);
+  const policy = quotaPolicy(c.env);
+  const counter = (await c.store.get<UsageCounter>(COL.usage, emptyCounter(policy, c.now).id))?.data ?? null;
+  const est = estimateTokens(SYSTEM_INSTRUCTION + prompt);
+  const d = canSpend(counter, policy, est, c.now);
+  if (!d.ok) return json({ mode: "retrieval_only", reason: `Đã dừng để giữ hạn mức (${d.reason})`, retrieved, answer: null });
+  const next: UsageCounter = { ...(counter ?? emptyCounter(policy, c.now)), calls: (counter?.calls ?? 0) + 1, estInputTokens: (counter?.estInputTokens ?? 0) + est };
+  await c.store.commit([{ type: "set", col: COL.usage, id: next.id, data: next as unknown as Record<string, unknown> }]);
+  const r = await (c.fetchImpl ?? fetch)(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent`, {
+    method: "POST",
+    headers: { "x-goog-api-key": c.env.GEMINI_API_KEY!, "Content-Type": "application/json" },
+    body: JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] }, contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", responseSchema: assistantResponseSchema(), temperature: 0.2, maxOutputTokens: 2048 } }),
+  });
+  if (!r.ok) return json({ mode: "retrieval_only", reason: r.status === 429 ? "Gemini đang giới hạn tốc độ (429)" : `Gemini lỗi HTTP ${r.status}`, retrieved, answer: null });
+  const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
+  const parsed = AssistantOutput.safeParse(parseModelJson(j.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("") ?? ""));
+  if (!parsed.success) return json({ mode: "retrieval_only", reason: "Kết quả AI sai định dạng", retrieved, answer: null });
+  const v = validateAssistant(parsed.data, docs);
+  return json({ mode: "ai", retrieved, answer: v.output, droppedUnverifiedClaims: v.dropped });
+});
+
+// ───────────────────────── Preferences & audit ─────────────────────────
+
+route("GET", "/api/prefs", async (c, _p, uid) => json({ prefs: await loadPrefs(c.store, uid), asOf: c.now.toISOString() }));
+
+route("PATCH", "/api/prefs", async (c, _p, uid) => {
+  const b = z
+    .object({
+      reminderOffsets: z.array(z.number().int().min(0).max(365)).max(8).optional(),
+      allowCloudAiForInternal: z.boolean().optional(),
+      acknowledgeAiPrivacy: z.boolean().optional(),
+      theme: z.enum(["light", "dark", "system"]).optional(),
+    })
+    .parse(await readJson(c.req));
+  const cur = await loadPrefs(c.store, uid);
+  const next: Preferences = {
+    ...cur,
+    reminderOffsets: b.reminderOffsets ?? cur.reminderOffsets,
+    allowCloudAiForInternal: b.allowCloudAiForInternal ?? cur.allowCloudAiForInternal,
+    aiPrivacyAcknowledgedAt: b.acknowledgeAiPrivacy === true ? c.now.toISOString() : b.acknowledgeAiPrivacy === false ? null : cur.aiPrivacyAcknowledgedAt,
+    theme: b.theme ?? cur.theme,
+  };
+  await c.store.commit([{ type: "set", col: COL.prefs(uid), id: "preferences", data: next as unknown as Record<string, unknown> }, audit("owner", "prefs_update", null, Object.keys(b).join(","), c.now)]);
+  return json({ prefs: next });
+});
+
+route("GET", "/api/audit", async (c) => json({ logs: await c.store.query(COL.audit, { orderBy: [{ field: "at", dir: "desc" }], limit: 100 }) }));
+
+// ───────────────────────── Drive / DNU documents ─────────────────────────
+
+route("GET", "/api/drive/status", async (c, _p, uid) => json(await drive.driveStatus(c.store, c.env, uid)));
+route("POST", "/api/drive/connect", async (c, _p, uid) => json({ url: await drive.buildAuthUrl(c.env, uid) }));
+route(
+  "GET",
+  "/api/drive/callback",
+  async (c) => {
+    const code = c.url.searchParams.get("code");
+    const state = c.url.searchParams.get("state");
+    const back = new URL(c.env.ALLOWED_ORIGIN);
+    back.pathname = "/kho-luu-tru";
+    if (!code || !state) {
+      back.searchParams.set("drive", "denied");
+      return Response.redirect(back.toString(), 302);
+    }
+    try {
+      await drive.handleCallback(c.store, c.env, code, state, c.fetchImpl);
+      back.searchParams.set("drive", "connected");
+    } catch (e) {
+      back.searchParams.set("drive", e instanceof HttpError ? e.code : "error");
+    }
+    return Response.redirect(back.toString(), 302);
+  },
+  "none",
+);
+
+route("GET", "/api/docs", async (c, _p, uid) => {
+  const rows = await c.store.query<PrivateDocument>(COL.privateDocs(uid), { orderBy: [{ field: "createdAt", dir: "desc" }], limit: 200 });
+  return json({ docs: rows, drive: await drive.driveStatus(c.store, c.env, uid), asOf: c.now.toISOString() });
+});
+
+const NewDoc = z.object({
+  fileName: z.string().min(1).max(300),
+  mimeType: PrivateDocument.shape.mimeType,
+  sizeBytes: z.number().int().min(1),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  headB64: z.string().max(64),
+  classification: z.enum(["public", "internal", "confidential"]).default("internal"),
+  category: z.string().max(100).nullable().optional(),
+  year: z.number().int().min(1990).max(2100).nullable().optional(),
+  unit: z.string().max(200).nullable().optional(),
+});
+
+route("POST", "/api/docs", async (c, _p, uid) => {
+  const b = NewDoc.parse(await readJson(c.req));
+  const head = Uint8Array.from(atob(b.headB64), (ch) => ch.charCodeAt(0));
+  const v = validateUpload(b.mimeType, b.sizeBytes, head);
+  if (!v.ok) throw new HttpError(400, "invalid_upload", v.reason);
+  const dupe = await c.store.query<PrivateDocument>(COL.privateDocs(uid), { where: [["sha256", "==", b.sha256]], limit: 1 });
+  if (dupe[0] && dupe[0].uploadState === "stored") return json({ duplicate: true, doc: dupe[0] }, 409);
+  const id = `doc_${b.sha256.slice(0, 24)}`;
+  const doc: PrivateDocument = {
+    v: SCHEMA_VERSION, id, uid, driveFileId: null, fileName: b.fileName, mimeType: b.mimeType, sizeBytes: b.sizeBytes, sha256: b.sha256, classification: b.classification,
+    cloudAiAuthorized: false, category: b.category ?? null, year: b.year ?? null, unit: b.unit ?? null, issuer: null, number: null, signatory: null, issuedDate: null,
+    uploadState: "uploading", ocrState: b.mimeType.startsWith("image/") ? "unavailable" : "not_needed", archived: false, createdAt: c.now.toISOString(), updatedAt: c.now.toISOString(),
+  };
+  const session = await drive.startResumable(c.store, c.env, uid, doc, c.fetchImpl);
+  await c.store.commit([
+    { type: "set", col: COL.privateDocs(uid), id, data: { ...doc, uploadSession: session } as unknown as Record<string, unknown> },
+    audit("owner", "doc_upload_start", id, `${b.mimeType} ${b.sizeBytes}B ${b.classification}`, c.now),
+  ]);
+  return json({ doc, chunkSize: 4 * 1024 * 1024 }, 201);
+});
+
+route("PUT", "/api/docs/:id/chunk", async (c, p, uid) => {
+  const rec = await c.store.get<PrivateDocument & { uploadSession?: string }>(COL.privateDocs(uid), p.id!);
+  if (!rec?.data.uploadSession) throw new HttpError(404, "no_upload_session");
+  const start = Number(c.req.headers.get("X-Upload-Offset"));
+  if (!Number.isInteger(start) || start < 0 || start >= rec.data.sizeBytes) throw new HttpError(400, "bad_offset");
+  const body = await c.req.arrayBuffer();
+  if (body.byteLength === 0 || body.byteLength > 8 * 1024 * 1024) throw new HttpError(400, "bad_chunk");
+  if (start + body.byteLength < rec.data.sizeBytes && body.byteLength % (256 * 1024) !== 0) throw new HttpError(400, "chunk_not_aligned");
+  try {
+    const r = await drive.putChunk(c.store, c.env, uid, rec.data.uploadSession, body, start, rec.data.sizeBytes, c.fetchImpl);
+    if (r.done) {
+      await c.store.commit([{ type: "merge", col: COL.privateDocs(uid), id: p.id!, data: { driveFileId: r.fileId, uploadState: "stored", uploadSession: null, updatedAt: c.now.toISOString() } }]);
+      return json({ done: true });
+    }
+    return json({ done: false, nextOffset: r.nextOffset });
+  } catch (e) {
+    if (e instanceof HttpError && e.code === "upload_session_expired") await c.store.commit([{ type: "merge", col: COL.privateDocs(uid), id: p.id!, data: { uploadState: "failed", uploadSession: null } }]);
+    throw e;
+  }
+});
+
+route("PATCH", "/api/docs/:id", async (c, p, uid) => {
+  const b = PrivateDocument.pick({ classification: true, cloudAiAuthorized: true, category: true, year: true, unit: true, issuer: true, number: true, signatory: true, issuedDate: true, archived: true, fileName: true }).partial().parse(await readJson(c.req));
+  const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), p.id!);
+  if (!cur) throw new HttpError(404, "not_found");
+  const next = { ...cur.data, ...b, updatedAt: c.now.toISOString() };
+  // Confidential files can never carry a cloud-AI authorisation.
+  if (next.classification === "confidential") next.cloudAiAuthorized = false;
+  await c.store.commit([{ type: "set", col: COL.privateDocs(uid), id: p.id!, data: next as unknown as Record<string, unknown> }, audit("owner", "doc_update", p.id!, Object.keys(b).join(","), c.now)]);
+  return json(next);
+});
+
+route("GET", "/api/docs/:id/download", async (c, p, uid) => {
+  const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), p.id!);
+  if (!cur?.data.driveFileId) throw new HttpError(404, "not_found");
+  const r = await drive.downloadFile(c.store, c.env, uid, cur.data.driveFileId, c.fetchImpl);
+  return new Response(r.body, {
+    headers: {
+      "Content-Type": cur.data.mimeType,
+      "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(cur.data.fileName)}`,
+      "Cache-Control": "no-store, private",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "sandbox",
+    },
+  });
+});
+
+route("DELETE", "/api/docs/:id", async (c, p, uid) => {
+  if (c.url.searchParams.get("confirm") !== p.id) throw new HttpError(400, "confirmation_required", "Cần xác nhận bằng mã tài liệu");
+  const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), p.id!);
+  if (!cur) throw new HttpError(404, "not_found");
+  if (cur.data.driveFileId) await drive.trashFile(c.store, c.env, uid, cur.data.driveFileId, c.fetchImpl);
+  await c.store.commit([{ type: "delete", col: COL.privateDocs(uid), id: p.id! }, audit("owner", "doc_delete", p.id!, "moved to Drive trash", c.now)]);
+  return json({ ok: true, note: "Tệp đã được chuyển vào Thùng rác của Google Drive" });
+});
+
+// ───────────────────────── Collector ingest (HMAC) ─────────────────────────
+
+/**
+ * The optional Python collector fetches sources the Worker can't (timeouts/CPU) and POSTs the
+ * raw body. Auth: HMAC-SHA256 over "<timestamp>.<sha256(body)>" with COLLECTOR_SECRET, ±5 min.
+ */
+route(
+  "POST",
+  "/api/collector/ingest",
+  async (c) => {
+    if (!c.env.COLLECTOR_SECRET) throw new HttpError(503, "collector_disabled");
+    const ts = c.req.headers.get("X-EduIntel-Timestamp") ?? "";
+    const sig = c.req.headers.get("X-EduIntel-Signature") ?? "";
+    const raw = await c.req.text();
+    if (raw.length > 2_500_000) throw new HttpError(413, "payload_too_large");
+    if (!/^\d{10}$/.test(ts) || Math.abs(Number(ts) * 1000 - c.now.getTime()) > 5 * 60_000) throw new HttpError(401, "stale_signature");
+    if (!(await hmacVerify(c.env.COLLECTOR_SECRET, `${ts}.${await sha256Hex(raw)}`, sig))) throw new HttpError(401, "bad_signature");
+    const b = z.object({ sourceId: z.string().max(64), fetchedAt: z.string().datetime(), httpStatus: z.number().int(), body: z.string().max(2_400_000) }).parse(JSON.parse(raw));
+    const s = await c.store.get<Source>(COL.sources, b.sourceId);
+    if (!s) throw new HttpError(404, "unknown_source");
+    const st = (await c.store.get<SourceState>(COL.sourceState, b.sourceId))?.data;
+    const out = await processSource(c.store, c.env, s.data, st, c.now, "python_collector", b.body);
+    return json({ check: out.check });
+  },
+  "collector",
+);
+
