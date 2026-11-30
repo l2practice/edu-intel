@@ -1,4 +1,4 @@
-import { formatDateOnly, formatVnDateTime, type Item, relativeVi, SYNC_STATE_LABEL, type SyncStatus as SyncStatusT } from "@eduintel/shared";
+import { formatDateOnly, formatVnDateTime, type Item, relativeVi, stripBold, SYNC_STATE_LABEL, type SyncStatus as SyncStatusT } from "@eduintel/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CheckCircle2, CircleDashed, CloudOff, ExternalLink, FileText, Inbox, Loader2, Pin, RefreshCw, Star, WifiOff } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
@@ -337,6 +337,8 @@ export function DocumentCard({ item, onOpen, selected }: { item: ItemView; onOpe
         {item.kind !== "legal" && item.policy && item.policy.score >= 3 && (
           <Badge tone="warn" title="Tin có nhắc đến văn bản / quyết sách">📄 {item.policy.refs[0] ?? "Văn bản/chính sách"}</Badge>
         )}
+        {(item.aiBrief?.status === "draft" || item.aiBrief?.status === "proposal") && <Badge tone="warn">{item.aiBrief.status === "draft" ? "Dự thảo" : "Đề xuất"}</Badge>}
+        {item.aiBrief?.topLevel != null && item.aiBrief.topLevel >= 3 && <Badge tone={item.aiBrief.topLevel === 4 ? "bad" : "warn"} title="AI đánh giá mức liên quan tới vai trò của bạn">Liên quan {item.aiBrief.topLevel === 4 ? "rất cao" : "cao"}</Badge>}
         {item.pinned && <Pin size={13} className="text-brand" aria-label="Đã ghim" />}
         {item.saved && <Star size={13} className="text-warn" aria-label="Đã lưu" />}
       </div>
@@ -345,7 +347,22 @@ export function DocumentCard({ item, onOpen, selected }: { item: ItemView; onOpe
           {item.title}
         </button>
       </h3>
-      {item.excerpt && <p className="mt-1 line-clamp-2 text-xs text-muted">{item.excerpt}</p>}
+      {item.aiBrief ? (
+        <div className="mt-1 grid gap-0.5 text-xs">
+          <p className="line-clamp-2 text-ink/90">
+            <span className="mr-1 font-bold text-brand">TL;DR</span>
+            {stripBold(item.aiBrief.tldr)}
+          </p>
+          {(item.aiBrief.do || item.aiBrief.when) && (
+            <p className="line-clamp-1 text-muted">
+              {item.aiBrief.do && <><b className="text-[10px] tracking-wide text-brand">DO</b> {stripBold(item.aiBrief.do)} </>}
+              {item.aiBrief.when && <><b className="ml-1 text-[10px] tracking-wide text-bad">WHEN</b> {stripBold(item.aiBrief.when)}</>}
+            </p>
+          )}
+        </div>
+      ) : (
+        item.excerpt && <p className="mt-1 line-clamp-2 text-xs text-muted">{item.excerpt}</p>
+      )}
       <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted tabular">
         {item.legal?.identity.number && <span>Số: {item.legal.identity.number}</span>}
         {item.legal?.effectiveDate && <span>Hiệu lực: {formatDateOnly(item.legal.effectiveDate)}</span>}

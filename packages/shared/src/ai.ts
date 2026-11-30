@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { normalizeForQuote } from "./html";
 import { sha256Hex } from "./hash";
+import { coerceGlance, GLANCE_INSTRUCTION, GlanceOutput, glanceItemSchema, LEGAL_DATE_KINDS, stripBold, verifyGlance } from "./glance";
 import { isDateOnly } from "./time";
 
 /**
@@ -12,7 +13,7 @@ import { isDateOnly } from "./time";
  *  4. dates must be backed by a validated quote  → otherwise null + needsReview
  * Nothing produced here becomes "confirmed": legal dates land as `ai_extracted`.
  */
-export const PROMPT_VERSION = "analysis-v1";
+export const PROMPT_VERSION = "glance-v1";
 
 export const AiEvidence = z.object({
   sourceId: z.string().min(1).max(80),
@@ -22,6 +23,8 @@ export const AiEvidence = z.object({
 
 export const AiClaim = z.object({
   text: z.string().min(1).max(600),
+  /** fact | opinion | proposal | forecast (news); absent on older analyses. */
+  nature: z.enum(["fact", "opinion", "proposal", "forecast"]).nullable().optional(),
   evidence: z.array(AiEvidence).min(1).max(3),
 });
 
@@ -41,6 +44,8 @@ export const AnalysisOutput = z.object({
   proposedActions: z.array(z.object({ title: z.string().max(200), dueDate: z.string().refine(isDateOnly).nullable().optional() })).max(5).default([]),
   timeline: z.array(AiDate).max(10).default([]),
   insufficientEvidence: z.boolean().default(false),
+  /** "At a Glance" block (prompt glance-v1+); absent on older analyses. */
+  glance: GlanceOutput.nullable().optional(),
 });
 export type AnalysisOutput = z.infer<typeof AnalysisOutput>;
 
@@ -83,21 +88,9 @@ export const GEMINI_RESPONSE_SCHEMA = {
   required: ["analyses"],
 } as const;
 
-/** Gemini's responseSchema has no $ref support; inline the shared sub-schemas. */
+/** Gemini responseSchema: legacy fields are derived from the glance block when coercing. */
 export function geminiResponseSchema(): unknown {
-  const evidence = { type: "OBJECT", properties: { sourceId: { type: "STRING" }, quote: { type: "STRING" }, locator: { type: "STRING", nullable: true } }, required: ["sourceId", "quote"] };
-  const claim = { type: "OBJECT", properties: { text: { type: "STRING" }, evidence: { type: "ARRAY", items: evidence } }, required: ["text", "evidence"] };
-  const walk = (n: unknown): unknown => {
-    if (Array.isArray(n)) return n.map(walk);
-    if (n && typeof n === "object") {
-      const o = n as Record<string, unknown>;
-      if (o.$ref === "claim") return claim;
-      if (o.$ref === "evidence") return evidence;
-      return Object.fromEntries(Object.entries(o).map(([k, v]) => [k, walk(v)]));
-    }
-    return n;
-  };
-  return walk(GEMINI_RESPONSE_SCHEMA);
+  return { type: "OBJECT", properties: { analyses: { type: "ARRAY", items: glanceItemSchema() } }, required: ["analyses"] };
 }
 
 export interface AiSourceDoc {
@@ -116,8 +109,10 @@ QUY TẮC BẮT BUỘC:
 - Không suy ra ngày hiệu lực từ ngày ban hành. Chỉ đưa ngày vào timeline khi nguồn ghi rõ ngày đó, kèm trích dẫn.
 - Không kết luận một văn bản đã hết hiệu lực/bị bãi bỏ trừ khi nguồn ghi rõ.
 - Nếu không đủ căn cứ, đặt insufficientEvidence=true và viết ít ý hơn. Không bịa.
-- Viết tiếng Việt, ngắn gọn. Tóm tắt 3–5 ý.
-- Mức liên quan ưu tiên: giáo dục đại học, đào tạo giáo viên tiếng Anh/ngôn ngữ Anh, chương trình đào tạo, kiểm định, chính sách giảng viên, nghiên cứu, chuyển đổi số, Đồng Nai.`;
+- Viết tiếng Việt. Phân biệt dữ kiện, ý kiến, đề xuất, dự báo; phân biệt yêu cầu bắt buộc của văn bản với gợi ý của AI.
+- Mức liên quan ưu tiên: giáo dục đại học, đào tạo giáo viên tiếng Anh/ngôn ngữ Anh, chương trình đào tạo, kiểm định, chính sách giảng viên, nghiên cứu, chuyển đổi số, Đồng Nai.
+
+${GLANCE_INSTRUCTION}`;
 
 /** Escape anything that could close our delimiter. */
 function fence(s: string): string {
@@ -199,11 +194,14 @@ export function validateCitations(a: AnalysisOutput, sources: AiSourceDoc[]): Ci
     if (!ok) droppedDates++;
     return ok;
   });
+  const g = a.glance ? verifyGlance(a.glance, (e) => quoteFound(e.quote, byId.get(e.sourceId)), normalizeForQuote) : null;
+  if (g) droppedClaims += g.dropped;
   const analysis: AnalysisOutput = {
     ...a,
     summary,
     changes,
     timeline,
+    glance: g?.glance ?? a.glance ?? null,
     insufficientEvidence: a.insufficientEvidence || summary.length === 0 || droppedClaims > 0,
   };
   return { analysis, droppedClaims, droppedDates, empty: summary.length === 0 };
@@ -333,7 +331,8 @@ function coerceClaim(v: unknown, sid: string) {
   const c = (v ?? {}) as Record<string, unknown>;
   const text = str(c.text, 600);
   const evidence = arr(c.evidence).map((e) => coerceEvidence(e, sid)).filter(Boolean).slice(0, 3);
-  return text && evidence.length ? { text, evidence } : null;
+  const nature = ["fact", "opinion", "proposal", "forecast"].includes(String(c.nature)) ? (c.nature as "fact") : null;
+  return text && evidence.length ? { text, nature, evidence } : null;
 }
 
 /**
@@ -351,17 +350,22 @@ export function coerceAnalyses(raw: unknown, defaultItemId?: string): AnalysisOu
     if (!itemId) continue;
     const rel = (a.relevance ?? {}) as Record<string, unknown>;
     const level = ["high", "medium", "low", "none"].includes(String(rel.level)) ? (rel.level as "high") : "medium";
+    const glance = coerceGlance(a, itemId);
+    // glance-v1 replies use keyPoints/whatsNew/audience/actions/keyDates; older ones the legacy names.
+    const legacyTimeline = a.timeline ?? (glance ? glance.keyDates.filter((d) => (LEGAL_DATE_KINDS as readonly string[]).includes(d.kind)) : []);
+    const legacyActions = a.proposedActions ?? (glance ? glance.actions.map((x) => ({ title: stripBold(x.task), dueDate: x.deadline ?? null })) : []);
     const parsed = AnalysisOutput.safeParse({
       itemId,
-      summary: arr(a.summary).map((c) => coerceClaim(c, itemId)).filter(Boolean).slice(0, 5),
-      changes: arr(a.changes).map((c) => coerceClaim(c, itemId)).filter(Boolean).slice(0, 5),
+      glance,
+      summary: arr(a.keyPoints ?? a.summary).map((c) => coerceClaim(c, itemId)).filter(Boolean).slice(0, 5),
+      changes: arr(a.whatsNew ?? a.changes).map((c) => coerceClaim(c, itemId)).filter(Boolean).slice(0, 5),
       relevance: { level, reason: str(rel.reason, 400) ?? "" },
-      affectedAudience: arr(a.affectedAudience).map((s) => str(s, 100)).filter(Boolean).slice(0, 6),
-      proposedActions: arr(a.proposedActions)
+      affectedAudience: arr(a.audience ?? a.affectedAudience).map((s) => str(s, 100)).filter(Boolean).slice(0, 6),
+      proposedActions: arr(legacyActions)
         .map((p) => (typeof p === "string" ? { title: str(p, 200) } : { title: str((p as Record<string, unknown>)?.title, 200), dueDate: date((p as Record<string, unknown>)?.dueDate) }))
         .filter((p) => p.title)
         .slice(0, 5),
-      timeline: arr(a.timeline)
+      timeline: arr(legacyTimeline)
         .map((t) => {
           const o = (t ?? {}) as Record<string, unknown>;
           const ev = coerceEvidence(o.evidence, itemId);
