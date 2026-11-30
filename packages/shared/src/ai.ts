@@ -13,7 +13,7 @@ import { isDateOnly } from "./time";
  *  4. dates must be backed by a validated quote  → otherwise null + needsReview
  * Nothing produced here becomes "confirmed": legal dates land as `ai_extracted`.
  */
-export const PROMPT_VERSION = "brief-v1";
+export const PROMPT_VERSION = "brief-v2";
 
 export const AiEvidence = z.object({
   sourceId: z.string().min(1).max(80),
