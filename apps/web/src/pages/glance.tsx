@@ -62,7 +62,7 @@ export function GlancePage() {
               <Layers size={24} />
             </span>
             <div className="min-w-0">
-              <h1 className="text-xl font-semibold text-navy md:text-2xl">Glance</h1>
+              <h1 className="text-3xl font-bold tracking-tight text-navy md:text-4xl">Glance</h1>
               <p className="text-sm text-muted">
                 {d?.lastVisitAt ? <>“Mới” tính từ lần xem trước: {formatVnDateTime(d.lastVisitAt)}. Mở trang không tự đánh dấu đã đọc.</> : "Lần xem đầu tiên — mọi mục trong khoảng thời gian đều được tính là mới."}
               </p>
@@ -72,7 +72,7 @@ export function GlancePage() {
         </div>
         <div role="tablist" aria-label="Khoảng thời gian" className="mt-3 flex flex-wrap gap-2">
           {WINDOWS.map(([k, l]) => (
-            <button key={k} role="tab" aria-selected={win === k} onClick={() => setWin(k)} className={cx("min-h-10 rounded-full border px-4 text-sm md:min-h-9", win === k ? "border-navy bg-navy font-semibold text-white" : "border-line bg-card text-ink hover:bg-bg")}>
+            <button key={k} role="tab" aria-selected={win === k} onClick={() => setWin(k)} className={cx("min-h-11 rounded-full border-[1.5px] px-4 text-sm font-medium", win === k ? "border-action bg-action font-semibold text-white shadow-[0_3px_10px_rgb(var(--c-shadow)/.14)]" : "border-line bg-card text-ink hover:bg-info-bg")}>
               {l}
             </button>
           ))}
@@ -90,7 +90,7 @@ export function GlancePage() {
               <IconStat icon={<Layers size={22} />} label="Trong khoảng đã chọn" value={d.counts.inWindow} tone="teal" />
             </div>
 
-            <section aria-labelledby="brief-h" className="relative overflow-hidden rounded-xl border border-line bg-card p-4">
+            <section aria-labelledby="brief-h" className="page-panel relative overflow-hidden rounded-2xl border border-line bg-card p-5">
               <div className="flex flex-col gap-3 md:flex-row md:items-center">
                 <h2 id="brief-h" className="flex shrink-0 items-center gap-2 text-lg font-semibold text-navy md:w-40 md:border-r md:border-line md:pr-4">
                   <Sparkles size={22} className="text-brand" aria-hidden /> Bản tin AI
@@ -99,9 +99,10 @@ export function GlancePage() {
                   {d.briefing.points.length ? (
                     <ul className="grid gap-1.5">
                       {d.briefing.points.map((p) => (
-                        <li key={p.itemId} className="text-sm">
-                          {p.text}{" "}
-                          <button type="button" onClick={() => setSel(p.itemId)} className="text-xs text-brand hover:underline">[{p.title.slice(0, 50)}…]</button>
+                        <li key={p.itemId} className="flex gap-3 text-sm leading-relaxed">
+                          <span aria-hidden className="mt-2 h-2 w-2 shrink-0 rounded-full bg-brand" />
+                          <span>{p.text}{" "}
+                          <button type="button" onClick={() => setSel(p.itemId)} className="mt-1 inline-flex min-h-8 items-center text-xs font-semibold text-brand hover:underline">[{p.title.slice(0, 50)}…]</button></span>
                         </li>
                       ))}
                     </ul>
@@ -116,7 +117,7 @@ export function GlancePage() {
             </section>
 
             {d.urgent.length > 0 && (
-              <section aria-labelledby="urgent-h" className="rounded-xl border border-warn/40 bg-warn-bg p-4">
+              <section aria-labelledby="urgent-h" className="page-panel rounded-2xl border border-warn/40 bg-warn-bg p-5">
                 <div className="flex flex-col gap-3 md:flex-row md:items-center">
                   <h2 id="urgent-h" className="flex shrink-0 items-center gap-2 font-semibold text-warn md:w-40 md:border-r md:border-warn/30 md:pr-4">
                     <TriangleAlert size={26} aria-hidden />
@@ -169,7 +170,7 @@ export function GlancePage() {
             <ItemDetail id={sel} onClose={() => setSel(null)} />
           ) : (
             <aside className="lg:col-span-4" aria-label="Mốc sắp tới">
-              <section aria-labelledby="up-h" className="rounded-xl border border-line bg-card p-4 lg:sticky lg:top-20">
+              <section aria-labelledby="up-h" className="page-panel rounded-2xl border border-line bg-card p-5 lg:sticky lg:top-20">
                 <h2 id="up-h" className="mb-3 flex items-center gap-2 text-lg font-semibold text-navy"><CalendarDays size={22} className="text-brand" aria-hidden /> Mốc hiệu lực & hạn sắp tới</h2>
                 {d.upcoming.length ? (
                   <ol className="relative grid gap-1 border-l-2 border-line pl-4">
@@ -210,11 +211,11 @@ const TONES = {
 
 function IconStat({ icon, label, value, tone }: { icon: React.ReactNode; label: string; value: number; tone: keyof typeof TONES }) {
   return (
-    <div className="flex items-center gap-3 rounded-xl border border-line bg-card p-3">
-      <span className={cx("grid h-11 w-11 shrink-0 place-items-center rounded-xl", TONES[tone])} aria-hidden>{icon}</span>
+    <div className="page-panel flex items-center gap-3 rounded-2xl border border-line bg-card p-4">
+      <span className={cx("grid h-12 w-12 shrink-0 place-items-center rounded-2xl", TONES[tone])} aria-hidden>{icon}</span>
       <div className="min-w-0">
-        <div className="text-xs text-muted">{label}</div>
-        <div className={cx("text-2xl font-semibold tabular", tone === "orange" ? "text-warn" : "text-navy")}>{value}</div>
+        <div className="text-xs font-medium text-muted">{label}</div>
+        <div className={cx("text-3xl font-bold tabular tracking-tight md:text-4xl", tone === "orange" ? "text-warn" : "text-navy")}>{value}</div>
       </div>
     </div>
   );

@@ -1,6 +1,6 @@
 import { formatDateOnly, formatVnDateTime, type Item, relativeVi, stripBold, SYNC_STATE_LABEL, type SyncStatus as SyncStatusT } from "@eduintel/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, CircleDashed, CloudOff, ExternalLink, FileText, Inbox, Loader2, Pin, RefreshCw, Star, WifiOff } from "lucide-react";
+import { AlertTriangle, CheckCircle2, CircleDashed, Clock3, CloudOff, Download, ExternalLink, FileText, Inbox, Loader2, Pin, RefreshCw, Star, WifiOff } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { ApiError, get, mode, post } from "../lib/api";
 import { appNow } from "../lib/clock";
@@ -9,7 +9,7 @@ export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Bool
 
 export function Card({ children, className, as: As = "section", ...rest }: { children: ReactNode; className?: string; as?: "section" | "article" | "div"; "aria-labelledby"?: string }) {
   return (
-    <As className={cx("rounded-xl border border-line bg-card p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]", className)} {...rest}>
+    <As className={cx("page-panel rounded-2xl border border-line bg-card p-5", className)} {...rest}>
       {children}
     </As>
   );
@@ -18,7 +18,7 @@ export function Card({ children, className, as: As = "section", ...rest }: { chi
 type Tone = "neutral" | "info" | "ok" | "warn" | "bad";
 const TONE: Record<Tone, string> = {
   neutral: "bg-bg text-muted border-line",
-  info: "bg-info-bg text-brand border-transparent",
+  info: "bg-info-bg text-navy border-transparent",
   ok: "bg-ok-bg text-ok border-transparent",
   warn: "bg-warn-bg text-warn border-transparent",
   bad: "bg-bad-bg text-bad border-transparent",
@@ -26,7 +26,7 @@ const TONE: Record<Tone, string> = {
 
 export function Badge({ tone = "neutral", children, title }: { tone?: Tone; children: ReactNode; title?: string }) {
   return (
-    <span title={title ?? (typeof children === "string" ? children : undefined)} className={cx("inline-flex max-w-full items-center gap-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-md border px-1.5 py-0.5 text-xs font-medium", TONE[tone])}>
+    <span title={title ?? (typeof children === "string" ? children : undefined)} className={cx("inline-flex max-w-full items-center gap-1 overflow-hidden text-ellipsis whitespace-nowrap rounded-full border px-2.5 py-1 text-xs font-semibold", TONE[tone])}>
       {children}
     </span>
   );
@@ -34,13 +34,13 @@ export function Badge({ tone = "neutral", children, title }: { tone?: Tone; chil
 
 export function Button({ children, onClick, variant = "secondary", disabled, type = "button", className, ariaLabel, title }: { children: ReactNode; onClick?: () => void; variant?: "primary" | "secondary" | "ghost" | "danger"; disabled?: boolean; type?: "button" | "submit"; className?: string; ariaLabel?: string; title?: string }) {
   const v = {
-    primary: "bg-brand text-white hover:opacity-90 border-transparent",
-    secondary: "bg-card text-ink border-line hover:bg-bg",
-    ghost: "bg-transparent text-ink border-transparent hover:bg-bg",
-    danger: "bg-bad text-white border-transparent hover:opacity-90",
+    primary: "bg-action text-white border-transparent shadow-[0_2px_8px_rgb(var(--c-shadow)/.16)] hover:brightness-110 hover:shadow-[0_6px_16px_rgb(var(--c-shadow)/.2)]",
+    secondary: "bg-card text-ink border-line hover:border-brand hover:bg-info-bg",
+    ghost: "bg-transparent text-ink border-transparent hover:bg-info-bg hover:text-navy",
+    danger: "bg-bad text-white border-transparent hover:brightness-110",
   }[variant];
   return (
-    <button type={type} onClick={onClick} disabled={disabled} aria-label={ariaLabel} title={title} className={cx("inline-flex min-h-11 items-center justify-center gap-1.5 rounded-lg border px-3 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-50 md:min-h-9", v, className)}>
+    <button type={type} onClick={onClick} disabled={disabled} aria-label={ariaLabel} title={title} className={cx("inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border-[1.5px] px-4 text-sm font-semibold transition duration-150 active:translate-y-px disabled:cursor-not-allowed disabled:opacity-50", v, className)}>
       {children}
     </button>
   );
@@ -135,7 +135,7 @@ export function SyncStatus({ scope, loadedAt, compact }: { scope?: string; loade
         )}
         {mode === "demo" && !compact && <Badge tone="warn">DEMO · dữ liệu chụp 29/11/2026</Badge>}
         {scope && !compact && (
-          <Button variant="ghost" className="ml-auto !min-h-8 px-2 text-xs" disabled={!online || refresh.isPending || Date.now() < cooldownUntil || mode === "demo"} onClick={() => refresh.mutate()} ariaLabel="Làm mới dữ liệu" title={mode === "demo" ? "Không khả dụng trong DEMO" : "Yêu cầu kiểm tra lại các nguồn (giới hạn 1 lần/phút)"}>
+          <Button variant="ghost" className="ml-auto px-3 text-xs" disabled={!online || refresh.isPending || Date.now() < cooldownUntil || mode === "demo"} onClick={() => refresh.mutate()} ariaLabel="Làm mới dữ liệu" title={mode === "demo" ? "Không khả dụng trong DEMO" : "Yêu cầu kiểm tra lại các nguồn (giới hạn 1 lần/phút)"}>
             <RefreshCw size={14} className={refresh.isPending ? "animate-spin" : ""} aria-hidden /> Làm mới
           </Button>
         )}
@@ -211,7 +211,7 @@ export function SyncLine({ scope, loadedAt }: { scope?: string; loadedAt?: strin
           type="button"
           onClick={() => refresh.mutate()}
           disabled={!online || refresh.isPending || Date.now() < cooldownUntil || mode === "demo"}
-          className="grid h-8 w-8 place-items-center rounded-lg border border-line bg-card hover:bg-bg disabled:opacity-40"
+          className="grid h-11 w-11 place-items-center rounded-xl border border-line bg-card hover:bg-bg disabled:opacity-40"
           aria-label="Làm mới dữ liệu"
           title={mode === "demo" ? "Không khả dụng trong DEMO" : "Làm mới (tối đa 1 lần/phút)"}
         >
@@ -227,7 +227,7 @@ export function PageHeader({ title, subtitle, scope, loadedAt, actions }: { titl
   return (
     <header className="mb-4">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h1 className="text-xl font-semibold text-navy md:text-2xl">{title}</h1>
+        <h1 className="text-2xl font-bold tracking-tight text-navy md:text-3xl">{title}</h1>
         <SyncLine scope={scope} loadedAt={loadedAt} />
       </div>
       {subtitle && <p className="mt-1 max-w-4xl text-sm text-muted">{subtitle}</p>}
@@ -328,34 +328,34 @@ export function DocumentCard({ item, onOpen, selected }: { item: ItemView; onOpe
   const now = appNow();
   const when = item.publishedAt ?? item.collectedAt;
   return (
-    <article className={cx("group relative rounded-lg border bg-card p-3 transition hover:border-brand/50", selected ? "border-brand ring-1 ring-brand" : "border-line")}>
-      <div className="mb-1 flex flex-wrap items-center gap-1.5">
+    <article className={cx("group relative rounded-2xl border bg-card p-4 shadow-[0_2px_10px_rgb(var(--c-shadow)/.05)] transition hover:-translate-y-0.5 hover:border-brand/50 hover:shadow-[0_8px_20px_rgb(var(--c-shadow)/.1)]", selected ? "border-brand bg-info-bg/60 ring-2 ring-brand/30" : "border-line")}>
+      <div className="mb-2 flex flex-wrap items-center gap-2">
         {!item.read && <span className="h-2 w-2 rounded-full bg-brand" aria-label="Chưa đọc" role="img" />}
         <SourceBadge sourceId={item.sourceId} official={item.kind === "legal"} />
         {item.legal && <LegalStatusBadge status={item.legal.status} verification={item.legal.statusVerification} />}
         {item.alsoSeenIn.length > 0 && <Badge>+{item.alsoSeenIn.length} nguồn</Badge>}
         {item.kind !== "legal" && item.policy && item.policy.score >= 3 && (
-          <Badge tone="warn" title="Tin có nhắc đến văn bản / quyết sách">📄 {item.policy.refs[0] ?? "Văn bản/chính sách"}</Badge>
+          <Badge tone="warn" title="Tin có nhắc đến văn bản / quyết sách"><FileText size={15} aria-hidden /> {item.policy.refs[0] ?? "Văn bản/chính sách"}</Badge>
         )}
         {(item.aiBrief?.status === "draft" || item.aiBrief?.status === "proposal") && <Badge tone="warn">{item.aiBrief.status === "draft" ? "Dự thảo" : "Đề xuất"}</Badge>}
         {item.pinned && <Pin size={13} className="text-brand" aria-label="Đã ghim" />}
         {item.saved && <Star size={13} className="text-warn" aria-label="Đã lưu" />}
       </div>
-      <h3 className={cx("text-sm leading-snug", item.read ? "font-normal" : "font-semibold")}>
+      <h3 className={cx("text-[18px] leading-snug", item.read ? "font-medium" : "font-bold")}>
         <button type="button" onClick={() => onOpen?.(item.id)} className="text-left after:absolute after:inset-0 focus-visible:outline-none">
           {item.title}
         </button>
       </h3>
       {item.aiBrief ? (
-        <div className="mt-1 grid gap-0.5 text-xs">
-          <p className="line-clamp-2 text-ink/90">
+        <div className="mt-2 grid gap-1 text-sm">
+          <p className="line-clamp-3 rounded-xl bg-info-bg px-3 py-2 text-navy">
             <span className="mr-1 font-bold text-brand">TL;DR</span>
             {stripBold(item.aiBrief.tldr)}
           </p>
           {(item.aiBrief.do || item.aiBrief.when) && (
             <p className="line-clamp-1 text-muted">
               {item.aiBrief.do && <>☐ {stripBold(item.aiBrief.do)} </>}
-              {item.aiBrief.when && <b className="ml-1 text-bad">⏰ {stripBold(item.aiBrief.when)}</b>}
+              {item.aiBrief.when && <b className="ml-1 inline-flex items-center gap-1 text-bad"><Clock3 size={14} aria-hidden /> {stripBold(item.aiBrief.when)}</b>}
             </p>
           )}
         </div>
@@ -370,7 +370,7 @@ export function DocumentCard({ item, onOpen, selected }: { item: ItemView; onOpe
           .slice(0, 1)
           .map((a) => (
             <a key={a.url} href={a.url} target="_blank" rel="noopener noreferrer nofollow" className="relative z-10 font-medium text-brand hover:underline" onClick={(e) => e.stopPropagation()}>
-              ⬇ PDF
+              <Download size={15} aria-hidden /> PDF
             </a>
           ))}
         {item.publishedAt ? (
@@ -430,7 +430,7 @@ export function Skeleton({ lines = 3 }: { lines?: number }) {
 export function Timeline({ events }: { events: { id: string; date: string; label: string; sub?: string | null; tone?: Tone; onClick?: () => void }[] }) {
   if (!events.length) return <EmptyState title="Không có mốc sắp tới" icon={<FileText size={24} aria-hidden />} />;
   return (
-    <ol className="relative grid gap-3 border-l-2 border-line pl-4">
+    <ol className="relative grid gap-4 border-l-2 border-line pl-4">
       {events.map((e) => (
         <li key={e.id} className="relative">
           <span className={cx("absolute -left-[23px] top-1 h-3 w-3 rounded-full border-2 border-card", e.tone === "bad" ? "bg-bad" : e.tone === "warn" ? "bg-warn" : "bg-brand")} aria-hidden />
@@ -451,10 +451,10 @@ export function Timeline({ events }: { events: { id: string; date: string; label
 
 export function StatTile({ label, value, hint, tone = "neutral" }: { label: string; value: number | string; hint?: string; tone?: Tone }) {
   return (
-    <div className="rounded-xl border border-line bg-card p-3">
-      <div className="text-xs text-muted">{label}</div>
-      <div className={cx("mt-0.5 text-2xl font-semibold tabular", tone === "bad" ? "text-bad" : tone === "warn" ? "text-warn" : tone === "ok" ? "text-ok" : "text-navy")}>{value}</div>
-      {hint && <div className="text-xs text-muted">{hint}</div>}
+    <div className="page-panel rounded-2xl border border-line bg-card p-4">
+      <div className="text-sm font-medium text-muted">{label}</div>
+      <div className={cx("mt-1 text-3xl font-bold tabular tracking-tight", tone === "bad" ? "text-bad" : tone === "warn" ? "text-warn" : tone === "ok" ? "text-ok" : "text-navy")}>{value}</div>
+      {hint && <div className="text-sm text-muted">{hint}</div>}
     </div>
   );
 }

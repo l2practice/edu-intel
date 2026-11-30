@@ -3,70 +3,78 @@
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 :root {
-  --c-navy: #17345b;
-  --c-blue: #2563eb;
-  --c-bg: #f5f7fa;
+  /* EduIntel follows ArticuWrite's periwinkle, ink and soft-panel palette. */
+  --c-navy: #1e2142;
+  --c-blue: #4a54d1;
+  --c-action: #1e2142;
+  --c-bg: #eef0fd;
   --c-card: #ffffff;
-  --c-text: #1e293b;
-  --c-muted: #64748b;
-  --c-border: #e2e8f0;
-  --c-amber: #b45309;
-  --c-amber-bg: #fef3c7;
-  --c-red: #b91c1c;
-  --c-red-bg: #fee2e2;
-  --c-green: #15803d;
-  --c-green-bg: #dcfce7;
-  --c-blue-bg: #dbeafe;
-  --c-sidebar: #17345b;
-  --c-sidebar-text: #dbe4f0;
+  --c-text: #1e2142;
+  --c-muted: #585d80;
+  --c-border: #dde1f7;
+  --c-amber: #855800;
+  --c-amber-bg: #fff1c7;
+  --c-red: #b32218;
+  --c-red-bg: #fce4e2;
+  --c-green: #14633f;
+  --c-green-bg: #ddf3ea;
+  --c-blue-bg: #e3e6fd;
+  --c-sidebar: #ffffff;
+  --c-sidebar-text: #4b5075;
+  --c-shadow: 86 97 224;
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --c-navy: #9db8e0;
-    --c-blue: #60a5fa;
-    --c-bg: #0f172a;
-    --c-card: #1e293b;
-    --c-text: #e2e8f0;
-    --c-muted: #94a3b8;
-    --c-border: #334155;
-    --c-amber: #fbbf24;
-    --c-amber-bg: #422006;
-    --c-red: #f87171;
-    --c-red-bg: #450a0a;
-    --c-green: #4ade80;
-    --c-green-bg: #052e16;
-    --c-blue-bg: #172554;
-    --c-sidebar: #0b1730;
-    --c-sidebar-text: #cbd5e1;
+    --c-navy: #e1e3ff;
+    --c-blue: #aeb5ff;
+    --c-action: #5661e0;
+    --c-bg: #17182f;
+    --c-card: #222440;
+    --c-text: #f0f0ff;
+    --c-muted: #c1c4e0;
+    --c-border: #414363;
+    --c-amber: #ffd36a;
+    --c-amber-bg: #493b22;
+    --c-red: #ff9b91;
+    --c-red-bg: #482b35;
+    --c-green: #79d5a6;
+    --c-green-bg: #1e4039;
+    --c-blue-bg: #303456;
+    --c-sidebar: #1e203b;
+    --c-sidebar-text: #d8daf2;
+    --c-shadow: 0 0 0;
     color-scheme: dark;
   }
 }
 
 :root[data-theme="dark"] {
-  --c-navy: #9db8e0;
-  --c-blue: #60a5fa;
-  --c-bg: #0f172a;
-  --c-card: #1e293b;
-  --c-text: #e2e8f0;
-  --c-muted: #94a3b8;
-  --c-border: #334155;
-  --c-amber: #fbbf24;
-  --c-amber-bg: #422006;
-  --c-red: #f87171;
-  --c-red-bg: #450a0a;
-  --c-green: #4ade80;
-  --c-green-bg: #052e16;
-  --c-blue-bg: #172554;
-  --c-sidebar: #0b1730;
-  --c-sidebar-text: #cbd5e1;
+  --c-navy: #e1e3ff;
+  --c-blue: #aeb5ff;
+  --c-action: #5661e0;
+  --c-bg: #17182f;
+  --c-card: #222440;
+  --c-text: #f0f0ff;
+  --c-muted: #c1c4e0;
+  --c-border: #414363;
+  --c-amber: #ffd36a;
+  --c-amber-bg: #493b22;
+  --c-red: #ff9b91;
+  --c-red-bg: #482b35;
+  --c-green: #79d5a6;
+  --c-green-bg: #1e4039;
+  --c-blue-bg: #303456;
+  --c-sidebar: #1e203b;
+  --c-sidebar-text: #d8daf2;
+  --c-shadow: 0 0 0;
   color-scheme: dark;
 }
 
 @theme inline {
   --color-navy: var(--c-navy);
   --color-brand: var(--c-blue);
+  --color-action: var(--c-action);
   --color-bg: var(--c-bg);
   --color-card: var(--c-card);
   --color-ink: var(--c-text);
@@ -81,6 +89,7 @@
   --color-info-bg: var(--c-blue-bg);
   --color-sidebar: var(--c-sidebar);
   --color-sidebar-ink: var(--c-sidebar-text);
+  --color-panel-shadow: var(--c-shadow);
   --font-sans: "Be Vietnam Pro", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
@@ -97,9 +106,29 @@ body {
 }
 
 :focus-visible {
-  outline: 2px solid var(--c-blue);
+  outline: 3px solid var(--c-blue);
   outline-offset: 2px;
   border-radius: 4px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--c-blue) 22%, transparent);
+}
+
+/* Raise the compact Tailwind sizes app-wide by roughly two pixels for legibility. */
+@layer utilities {
+  .text-xs { font-size: .875rem; line-height: 1.35rem; }
+  .text-sm { font-size: 1rem; line-height: 1.5rem; }
+}
+
+::selection { background: var(--c-blue-bg); color: var(--c-navy); }
+
+.page-panel {
+  border-radius: 18px;
+  box-shadow: 0 8px 24px rgb(var(--c-shadow) / .07);
+}
+
+@media (max-width: 767px) {
+  body { font-size: 16px; }
+  #main { padding-left: 14px; padding-right: 14px; }
+  .safe-bottom { padding-bottom: max(env(safe-area-inset-bottom), 4px); }
 }
 
 @media (prefers-reduced-motion: reduce) {

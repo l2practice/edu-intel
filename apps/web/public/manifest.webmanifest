@@ -4,7 +4,7 @@
   "lang": "vi",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#F5F7FA",
-  "theme_color": "#17345B",
+  "background_color": "#EEF0FD",
+  "theme_color": "#5661E0",
   "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
 }

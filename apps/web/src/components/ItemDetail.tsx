@@ -1,6 +1,6 @@
 import { type Evidence, formatDateOnly, formatVnDateTime, type LegalEvent } from "@eduintel/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, BellRing, Check, ExternalLink, Eye, EyeOff, FileDown, FileText, Pin, Sparkles, Star, Upload, X } from "lucide-react";
+import { ArrowLeft, BellRing, Check, ExternalLink, Eye, EyeOff, FileDown, FileText, Loader2, Pin, Sparkles, Star, Upload, X } from "lucide-react";
 import { PdfViewer } from "./PdfViewer";
 import { GlanceAnalysis, Rich, type StoredAnalysis } from "./GlanceAnalysis";
 import { setReadEverywhere } from "../lib/readState";
@@ -22,7 +22,7 @@ const VERIF: Record<string, [string, "ok" | "warn" | "neutral" | "bad"]> = { sou
 
 function Row({ k, v }: { k: string; v: string | null | undefined }) {
   return (
-    <div className="grid grid-cols-[150px_1fr] gap-2 py-1 text-sm">
+    <div className="grid grid-cols-[minmax(100px,0.45fr)_minmax(0,1fr)] gap-2 border-b border-line/60 py-2 text-sm last:border-0 sm:grid-cols-[150px_1fr]">
       <dt className="text-muted">{k}</dt>
       <dd className="tabular">{v ?? <span className="text-muted">Chưa rõ</span>}</dd>
     </div>
@@ -70,13 +70,13 @@ export function ItemDetail({ id, onClose }: { id: string; onClose: () => void })
   const d = q.data;
   const it = d?.item;
   return (
-    <div role="dialog" aria-modal="false" aria-labelledby="detail-title" className="fixed inset-0 z-50 flex flex-col overflow-y-auto bg-card lg:static lg:z-auto lg:max-h-[calc(100dvh-7rem)] lg:rounded-xl lg:border lg:border-line">
-      <div className="sticky top-0 flex items-center gap-2 border-b border-line bg-card px-3 py-2">
-        <button ref={closeRef} type="button" onClick={onClose} className="grid h-11 w-11 place-items-center rounded-lg hover:bg-bg lg:h-9 lg:w-9" aria-label="Đóng chi tiết">
+    <div role="dialog" aria-modal="false" aria-labelledby="detail-title" className="fixed inset-0 z-50 flex flex-col overflow-y-auto bg-card lg:static lg:z-auto lg:max-h-[calc(100dvh-7rem)] lg:rounded-2xl lg:border lg:border-line lg:shadow-[0_8px_24px_rgb(var(--c-shadow)/.08)]">
+      <div className="sticky top-0 flex items-center gap-2 border-b border-line bg-card/95 px-3 py-2 backdrop-blur">
+        <button ref={closeRef} type="button" onClick={onClose} className="grid h-11 w-11 place-items-center rounded-xl hover:bg-info-bg lg:h-11 lg:w-11" aria-label="Đóng chi tiết">
           <ArrowLeft size={18} className="lg:hidden" aria-hidden />
           <X size={18} className="hidden lg:block" aria-hidden />
         </button>
-        <span className="text-sm font-medium text-muted">Chi tiết</span>
+        <span className="text-sm font-semibold text-muted">Chi tiết</span>
         {it && (
           <div className="ml-auto flex gap-1">
             <Button variant="ghost" ariaLabel={it.read ? "Đánh dấu chưa đọc" : "Đánh dấu đã đọc"} onClick={() => setState.mutate({ read: !it.read })}>
@@ -104,20 +104,20 @@ export function ItemDetail({ id, onClose }: { id: string; onClose: () => void })
               {it.legal && <LegalStatusBadge status={it.legal.status} verification={it.legal.statusVerification} />}
               {it.topics.slice(0, 4).map((t) => <Badge key={t}>{t}</Badge>)}
             </div>
-            <h2 id="detail-title" className="text-lg font-semibold leading-snug text-navy">{it.title}</h2>
+            <h2 id="detail-title" className="text-2xl font-bold leading-snug tracking-tight text-navy">{it.title}</h2>
             <a href={it.canonicalUrl} target="_blank" rel="noopener noreferrer nofollow" className="mt-1 inline-flex items-center gap-1 text-sm text-brand hover:underline">
               Mở trang văn bản <ExternalLink size={13} aria-hidden />
             </a>
             {it.legal && it.legal.attachments.length > 0 && (
-              <div className="mt-2 flex flex-wrap gap-2" aria-label="Tải văn bản gốc">
+              <div className="sticky top-[57px] z-10 -mx-4 mt-3 flex flex-wrap gap-2 border-y border-line bg-card/95 px-4 py-2.5 backdrop-blur sm:top-[57px]" aria-label="Tải văn bản gốc">
                 {it.legal.attachments.some((a) => /\.pdf$/i.test(a.label)) && (
                   <Button variant="primary" onClick={() => setViewer(true)}>
-                    <FileText size={15} aria-hidden /> Xem PDF
+                    <FileText size={19} aria-hidden /> Xem PDF
                   </Button>
                 )}
                 {it.legal.attachments.map((a) => (
-                  <a key={a.url} href={a.url} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-line bg-bg px-3 text-sm font-medium hover:border-brand md:min-h-8">
-                    <FileDown size={15} aria-hidden /> Tải {/\.pdf$/i.test(a.label) ? "PDF" : /\.docx?$/i.test(a.label) ? "DOCX" : a.label}
+                  <a key={a.url} href={a.url} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex min-h-11 items-center gap-2 rounded-xl border-[1.5px] border-line bg-card px-4 text-sm font-semibold hover:border-brand hover:bg-info-bg">
+                    <FileDown size={19} aria-hidden /> Tải {/\.pdf$/i.test(a.label) ? "PDF" : /\.docx?$/i.test(a.label) ? "DOCX" : a.label}
                   </a>
                 ))}
               </div>
@@ -134,7 +134,7 @@ export function ItemDetail({ id, onClose }: { id: string; onClose: () => void })
               <p className="mt-2 text-xs text-muted">Sở GD&ĐT chỉ cho xem tệp trên trang của Sở (chặn tải trực tiếp và chặn nhúng) — bấm “Mở trang văn bản”.</p>
             )}
             <section className="mt-3" aria-labelledby="sec-ai">
-              <h3 id="sec-ai" className="mb-1.5 text-sm font-semibold">At a Glance</h3>
+              <h3 id="sec-ai" className="mb-2 border-b border-line pb-2 text-lg font-bold text-navy">At a Glance</h3>
               {it.kind === "legal" && <PdfAi itemId={it.id} hasPdf={!!it.legal?.attachments.some((a) => /\.pdf$/i.test(a.label))} />}
               {d.analysis?.output.glance ? (
                 <GlanceAnalysis itemId={it.id} a={d.analysis as StoredAnalysis} />
@@ -158,7 +158,7 @@ export function ItemDetail({ id, onClose }: { id: string; onClose: () => void })
 
             {it.legal && (
               <section className="mt-4" aria-labelledby="sec-legal">
-                <h3 id="sec-legal" className="mb-1 text-sm font-semibold">Thông tin văn bản</h3>
+                <h3 id="sec-legal" className="mb-2 border-b border-line pb-2 text-lg font-bold text-navy">Thông tin văn bản</h3>
                 <dl>
                   <Row k="Số ký hiệu" v={it.legal.identity.number} />
                   <Row k="Loại văn bản" v={it.legal.identity.docType} />
@@ -172,7 +172,7 @@ export function ItemDetail({ id, onClose }: { id: string; onClose: () => void })
 
             {d.events.length > 0 && (
               <section className="mt-4" aria-labelledby="sec-ev">
-                <h3 id="sec-ev" className="mb-1 text-sm font-semibold">Mốc thời gian</h3>
+                <h3 id="sec-ev" className="mb-2 border-b border-line pb-2 text-lg font-bold text-navy">Mốc thời gian</h3>
                 <ul className="grid gap-2">
                   {d.events.sort((a, b) => a.date.localeCompare(b.date)).map((e) => {
                     const v = VERIF[e.verification] ?? ["?", "neutral"];
@@ -199,13 +199,13 @@ export function ItemDetail({ id, onClose }: { id: string; onClose: () => void })
 
             {d.evidence.length > 0 && (
               <section className="mt-4 grid gap-2" aria-labelledby="sec-evd">
-                <h3 id="sec-evd" className="text-sm font-semibold">Bằng chứng</h3>
+                <h3 id="sec-evd" className="border-b border-line pb-2 text-lg font-bold text-navy">Bằng chứng</h3>
                 {d.evidence.map((e) => <EvidenceLink key={e.id} url={e.sourceUrl} quote={e.quote} locator={`${e.locator ?? ""} · ${e.producedBy === "parser" ? "trích tự động" : e.producedBy === "ai" ? "AI trích, đã đối chiếu nguyên văn" : "chủ sở hữu"}`} />)}
               </section>
             )}
 
             <section className="mt-4" aria-labelledby="sec-meta">
-              <h3 id="sec-meta" className="mb-1 text-sm font-semibold">Thời điểm</h3>
+              <h3 id="sec-meta" className="mb-2 border-b border-line pb-2 text-lg font-bold text-navy">Thời điểm</h3>
               <dl>
                 <Row k="Ngày đăng (theo nguồn)" v={it.publishedAt ? formatVnDateTime(it.publishedAt) : null} />
                 <Row k="EduIntel thu thập lúc" v={formatVnDateTime(it.collectedAt)} />
@@ -252,18 +252,18 @@ function PdfAi({ itemId, hasPdf }: { itemId: string; hasPdf: boolean }) {
     },
   });
   return (
-    <div className="mb-3 rounded-lg border border-dashed border-line p-3">
+    <div className="page-panel mb-4 rounded-2xl border border-brand/20 bg-info-bg/40 p-4">
       <div className="flex flex-wrap items-center gap-2">
         {hasPdf && (
           <Button onClick={() => run.mutate(undefined)} disabled={run.isPending}>
-            <Sparkles size={14} aria-hidden /> {run.isPending ? "AI đang đọc PDF…" : "AI tóm tắt PDF"}
+            {run.isPending ? <Loader2 size={19} className="animate-spin" aria-hidden /> : <Sparkles size={19} aria-hidden />} {run.isPending ? "AI đang đọc PDF…" : "AI tóm tắt PDF"}
           </Button>
         )}
         {needUpload && (
           <>
             <input ref={fileRef} type="file" accept="application/pdf,.pdf" className="sr-only" id={`pdf-${itemId}`} onChange={(e) => { const f = e.target.files?.[0]; if (f) run.mutate(f); e.target.value = ""; }} />
             <Button variant={hasPdf ? "ghost" : "secondary"} onClick={() => fileRef.current?.click()} disabled={run.isPending}>
-              <Upload size={14} aria-hidden /> Chọn tệp PDF để AI đọc
+              <Upload size={18} aria-hidden /> Chọn tệp PDF để AI đọc
             </Button>
           </>
         )}
@@ -293,7 +293,7 @@ function AnalyzeNow({ itemId, upgrade }: { itemId: string; upgrade?: boolean }) 
       {!upgrade && <p className="text-muted">Chưa được phân tích. Tin mới được AI phân tích dần ở chế độ nền (vài tin mỗi 10 phút).</p>}
       <div>
         <Button onClick={() => run.mutate()} disabled={run.isPending}>
-          <Sparkles size={16} aria-hidden /> {run.isPending ? "Đang phân tích… (10–30 giây)" : upgrade ? "Phân tích lại theo mẫu At a Glance" : "Phân tích ngay"}
+          {run.isPending ? <Loader2 size={19} className="animate-spin" aria-hidden /> : <Sparkles size={19} aria-hidden />} {run.isPending ? "Đang phân tích… (10–30 giây)" : upgrade ? "Phân tích lại theo mẫu At a Glance" : "Phân tích ngay"}
         </Button>
       </div>
       {problem && <p className="text-bad">Không phân tích được: {problem}</p>}

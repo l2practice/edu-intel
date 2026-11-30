@@ -1,6 +1,6 @@
 import {
   Activity, Archive, BarChart3, Bell, Bookmark, Bot, Building2, CalendarRange, CheckSquare, ChevronsLeft, FileDiff, FileText, Gauge,
-  GitCompare, GraduationCap, Landmark, LayoutDashboard, LogOut, MapPin, Menu, Newspaper, ScrollText, Search, Settings, Sparkles, Sun, X,
+  GitCompare, GraduationCap, Landmark, LayoutDashboard, LogOut, MapPin, Menu, Newspaper, PenLine, ScrollText, Search, Settings, Sparkles, Sun, X,
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
@@ -14,7 +14,7 @@ export interface NavItem {
   match?: string[];
 }
 
-const I = (C: typeof Sun) => <C size={18} aria-hidden />;
+const I = (C: typeof Sun) => <C size={21} strokeWidth={1.9} aria-hidden />;
 
 export interface NavSection {
   label: string;
@@ -86,7 +86,7 @@ function SubTabs({ path }: { path: string }) {
     <nav aria-label={sec.label} className="mb-4 overflow-x-auto border-b border-line">
       <div className="flex min-w-max gap-1">
         {sec.children.map((c) => (
-          <NavLink key={c.to} to={c.to} end className={({ isActive }) => cx("min-h-11 whitespace-nowrap border-b-2 px-3 pt-2.5 text-sm md:min-h-10", isActive ? "border-brand font-semibold text-brand" : "border-transparent text-muted hover:text-ink")}>
+          <NavLink key={c.to} to={c.to} end className={({ isActive }) => cx("min-h-12 whitespace-nowrap border-b-[3px] px-4 pt-3 text-sm", isActive ? "border-brand font-bold text-brand" : "border-transparent text-muted hover:text-ink")}>
             {c.label}
           </NavLink>
         ))}
@@ -110,7 +110,7 @@ function SideLink({ item, collapsed, onClick, active }: { item: NavSection; coll
       onClick={onClick}
       title={collapsed ? item.label : undefined}
       aria-current={active ? "page" : undefined}
-      className={cx("flex min-h-10 items-center gap-2.5 rounded-lg px-2.5 text-sm text-sidebar-ink/90 hover:bg-white/10", active && "bg-white/15 font-semibold text-white", collapsed && "justify-center")}
+      className={cx("flex min-h-11 items-center gap-3 rounded-xl px-3 text-sm font-medium text-sidebar-ink hover:bg-info-bg hover:text-navy", active && "bg-brand font-semibold text-white shadow-[0_3px_10px_rgb(var(--c-shadow)/.18)] hover:bg-brand hover:text-white", collapsed && "justify-center")}
     >
       {item.icon}
       {!collapsed && <span className="truncate">{item.label}</span>}
@@ -144,10 +144,10 @@ export function Shell({ children, user, onSignOut }: { children: ReactNode; user
       )}
       {/* Desktop sidebar */}
       <aside className={cx("fixed inset-y-0 left-0 z-30 hidden flex-col bg-sidebar transition-[width] md:flex", collapsed ? "w-16" : "w-56", mode === "demo" && "top-7")} aria-label="Điều hướng chính">
-        <div className="flex h-14 items-center gap-2 px-3 text-white">
-          <span className="grid h-8 w-8 place-items-center rounded-lg bg-brand text-sm font-bold">E</span>
+        <div className="flex h-14 items-center gap-2 px-3 text-navy">
+          <span className="grid h-10 w-10 place-items-center rounded-xl bg-brand text-white shadow-[0_3px_10px_rgb(var(--c-shadow)/.18)]"><PenLine size={23} strokeWidth={2} aria-hidden /></span>
           {!collapsed && <span className="font-semibold">EduIntel</span>}
-          <button type="button" onClick={() => setCollapsed((c) => !c)} className="ml-auto grid h-8 w-8 place-items-center rounded text-sidebar-ink hover:bg-white/10" aria-label={collapsed ? "Mở rộng thanh bên" : "Thu gọn thanh bên"}>
+          <button type="button" onClick={() => setCollapsed((c) => !c)} className="ml-auto grid h-10 w-10 place-items-center rounded-xl text-sidebar-ink hover:bg-info-bg" aria-label={collapsed ? "Mở rộng thanh bên" : "Thu gọn thanh bên"}>
             <ChevronsLeft size={18} className={cx("transition", collapsed && "rotate-180")} aria-hidden />
           </button>
         </div>
@@ -160,11 +160,11 @@ export function Shell({ children, user, onSignOut }: { children: ReactNode; user
         {/* Top bar */}
         <header className={cx("sticky z-20 border-b border-line bg-card/95 backdrop-blur", mode === "demo" ? "top-7" : "top-0")}>
           <div className="mx-auto flex h-14 max-w-[1440px] items-center gap-3 px-4 lg:px-6">
-            <span className="grid h-8 w-8 place-items-center rounded-lg bg-navy text-sm font-bold text-white md:hidden">E</span>
+            <span className="grid h-9 w-9 place-items-center rounded-xl bg-brand text-white md:hidden"><PenLine size={21} strokeWidth={2} aria-hidden /></span>
             <form onSubmit={search} role="search" className="relative hidden min-w-0 flex-1 sm:block md:max-w-md">
-              <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" aria-hidden />
+              <Search size={19} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" aria-hidden />
               <label htmlFor="global-search" className="sr-only">Tìm kiếm toàn bộ</label>
-              <input id="global-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tìm văn bản, số hiệu, tin…" className="h-10 w-full rounded-lg border border-line bg-bg pl-9 pr-3 text-sm outline-none focus:border-brand" />
+              <input id="global-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tìm văn bản, số hiệu, tin…" className="h-11 w-full rounded-xl border-[1.5px] border-line bg-bg pl-10 pr-3 text-sm outline-none focus:border-brand" />
             </form>
             <div className="ml-auto flex min-w-0 items-center gap-2">
               <button type="button" onClick={() => nav("/kho-luu-tru")} className="grid h-11 w-11 place-items-center rounded-lg hover:bg-bg sm:hidden" aria-label="Tìm kiếm">
@@ -190,14 +190,14 @@ export function Shell({ children, user, onSignOut }: { children: ReactNode; user
 
       {/* Mobile bottom nav */}
       <nav className="safe-bottom fixed inset-x-0 bottom-0 z-30 border-t border-line bg-card md:hidden" aria-label="Điều hướng nhanh">
-        <div className="grid grid-cols-5">
+        <div className="grid grid-cols-5 px-1">
           {BOTTOM.map((i) => (
-            <NavLink key={i.to} to={i.to} end={i.to === "/"} className={({ isActive }) => cx("flex min-h-14 flex-col items-center justify-center gap-0.5 text-[11px]", isActive || i.match?.includes(loc.pathname) ? "font-semibold text-brand" : "text-muted")}>
+            <NavLink key={i.to} to={i.to} end={i.to === "/"} className={({ isActive }) => cx("flex min-h-16 flex-col items-center justify-center gap-1 text-xs", isActive || i.match?.includes(loc.pathname) ? "font-semibold text-brand" : "text-muted")}>
               {i.icon}
               {i.label}
             </NavLink>
           ))}
-          <button type="button" onClick={() => setMoreOpen(true)} className="flex min-h-14 flex-col items-center justify-center gap-0.5 text-[11px] text-muted" aria-haspopup="dialog" aria-expanded={moreOpen}>
+          <button type="button" onClick={() => setMoreOpen(true)} className="flex min-h-16 flex-col items-center justify-center gap-1 text-xs text-muted" aria-haspopup="dialog" aria-expanded={moreOpen}>
             <Menu size={18} aria-hidden /> Thêm
           </button>
         </div>
@@ -206,16 +206,16 @@ export function Shell({ children, user, onSignOut }: { children: ReactNode; user
       {moreOpen && (
         <div className="fixed inset-0 z-50 md:hidden" role="dialog" aria-modal="true" aria-label="Tất cả mục">
           <button type="button" className="absolute inset-0 bg-black/40" aria-label="Đóng" onClick={() => setMoreOpen(false)} />
-          <div className="safe-bottom absolute inset-x-0 bottom-0 max-h-[85dvh] overflow-y-auto rounded-t-2xl bg-sidebar p-4">
-            <div className="mb-2 flex items-center justify-between text-white">
+          <div className="safe-bottom absolute inset-x-0 bottom-0 max-h-[85dvh] overflow-y-auto rounded-t-2xl border border-line bg-sidebar p-4 shadow-[0_-12px_36px_rgb(var(--c-shadow)/.2)]">
+            <div className="mb-2 flex items-center justify-between text-navy">
               <span className="font-semibold">Tất cả mục</span>
-              <button type="button" onClick={() => setMoreOpen(false)} className="grid h-11 w-11 place-items-center rounded-lg hover:bg-white/10" aria-label="Đóng">
+              <button type="button" onClick={() => setMoreOpen(false)} className="grid h-11 w-11 place-items-center rounded-xl hover:bg-info-bg" aria-label="Đóng">
                 <X size={20} aria-hidden />
               </button>
             </div>
             <div className="grid grid-cols-2 gap-1">{NAV.map((i) => <SideLink key={i.label} item={i} collapsed={false} active={sectionOf(loc.pathname) === i} />)}</div>
             {user && (
-              <button type="button" onClick={onSignOut} className="mt-4 flex min-h-11 w-full items-center justify-center gap-2 rounded-lg border border-white/20 text-sm text-white">
+              <button type="button" onClick={onSignOut} className="mt-4 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-line text-sm text-ink">
                 <LogOut size={16} aria-hidden /> Đăng xuất
               </button>
             )}

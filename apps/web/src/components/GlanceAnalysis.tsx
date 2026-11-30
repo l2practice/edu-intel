@@ -25,7 +25,7 @@ function Cite({ i }: { i: BriefItem }) {
   if (!i.quote) return null;
   return (
     <>
-      <button type="button" onClick={() => setOpen(!open)} className="ml-1 text-[11px] font-medium text-brand hover:underline" aria-expanded={open}>
+      <button type="button" onClick={() => setOpen(!open)} className="relative z-10 ml-2 inline-flex min-h-8 items-center rounded-full bg-info-bg px-3 text-xs font-semibold text-brand hover:underline" aria-expanded={open}>
         {i.locator || "trích"}
       </button>
       {open && <span className="mt-1 block rounded border-l-2 border-brand/50 bg-bg px-2 py-1 text-xs italic text-muted">“{i.quote}”</span>}
@@ -194,12 +194,12 @@ function Section({ itemId, s }: { itemId: string; s: BriefSection }) {
 export function GlanceAnalysis({ itemId, a }: { itemId: string; a: StoredAnalysis }) {
   const g = a.output.glance!;
   return (
-    <div className="grid gap-3 text-sm leading-snug">
+    <div className="grid gap-4 text-sm leading-relaxed">
       <div className="flex flex-wrap gap-1.5">
         <Badge tone="info">{DOC_TYPE_LABEL[g.docType]}</Badge>
         {g.status !== "official" && <Badge tone={g.status === "unknown" ? "neutral" : "warn"}>{DOC_STATUS_LABEL[g.status]}</Badge>}
       </div>
-      <p className="rounded-lg bg-info-bg px-3 py-2 text-[15px]"><b className="mr-1 text-brand">TL;DR</b><Rich text={g.tldr} /></p>
+      <p className="rounded-2xl border border-brand/15 bg-info-bg px-4 py-3 text-base leading-relaxed text-navy"><b className="mr-1 text-brand">TL;DR</b><Rich text={g.tldr} /></p>
       {g.sections.map((s, k) => <Section key={k} itemId={itemId} s={s} />)}
       <p className="text-xs text-muted">
         {a.quoteCheck === "not_verifiable_pdf" ? "AI đọc từ PDF — trích dẫn chưa đối chiếu tự động. " : "Ngày, số liệu và yêu cầu đã đối chiếu nguyên văn với nguồn (bấm “trích”). "}
