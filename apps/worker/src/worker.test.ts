@@ -360,6 +360,16 @@ describe("AI settings from the UI", () => {
     await saveAiSettings(store, e, { apiKey: null }, NOW);
     expect((await resolveAi(store, e)).ok).toBe(false);
   });
+  it("turns AI on when the first key is saved without an explicit choice, but respects a later 'off'", async () => {
+    const { saveAiSettings, resolveAi } = await import("./gemini");
+    const store = new MemoryStore();
+    const e = env({ TOKEN_ENC_KEY: ENC_KEY, GEMINI_ENABLED: "false" });
+    await saveAiSettings(store, e, { apiKey: KEY }, NOW);
+    expect((await resolveAi(store, e)).ok).toBe(true);
+    await saveAiSettings(store, e, { enabled: false }, NOW);
+    await saveAiSettings(store, e, { apiKey: KEY }, NOW);
+    expect(await resolveAi(store, e)).toMatchObject({ ok: false, reason: "AI đang tắt" });
+  });
   it("accepts newer key formats and pasted quotes/whitespace; rejects keys with spaces", async () => {
     const { saveAiSettings, resolveAi } = await import("./gemini");
     const store = new MemoryStore();
