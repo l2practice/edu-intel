@@ -37,8 +37,10 @@ export function GlancePage() {
   const nav = useNavigate();
   const q = useQuery({ queryKey: ["glance", win], queryFn: () => get<Glance>(`/api/glance?window=${win}`) });
 
-  // Record the visit snapshot when leaving (never marks anything read). Uses the asOf of the
-  // first successful load so items that arrived while the page was open stay "new" next time.
+  // Record the visit snapshot only when the app itself is closed or reloaded (pagehide), never when
+  // switching to another tab inside the app — otherwise "Mới từ lần xem trước" would reset to 0
+  // every time the owner comes back to Glance during the same session. Uses the asOf of the first
+  // successful load so items that arrived while the app was open stay "new" next time.
   const firstAsOf = useRef<string | null>(null);
   if (q.data && !firstAsOf.current) firstAsOf.current = q.data.asOf;
   useEffect(() => {
@@ -46,10 +48,7 @@ export function GlancePage() {
       if (firstAsOf.current) void post("/api/glance/visit", { asOf: firstAsOf.current }).catch(() => undefined);
     };
     window.addEventListener("pagehide", send);
-    return () => {
-      window.removeEventListener("pagehide", send);
-      send();
-    };
+    return () => window.removeEventListener("pagehide", send);
   }, []);
 
   const d = q.data;
