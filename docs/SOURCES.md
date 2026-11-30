@@ -68,6 +68,28 @@ the GlobalSign RSA OV SSL CA 2018 intermediate): browsers open it fine, but serv
 (curl, Node, likely Workers) reject it. We never disable TLS verification; the app asks the owner to
 upload the PDF for AI summarisation when the server-side fetch fails.
 
+## Added 30/11/2026 (live-probed, all parsed with ≥ 5 items)
+
+| Id | Source | Adapter | Live result |
+|---|---|---|---|
+| dantri_giaoduc | Dân trí — Giáo dục | RSS | 30 seen / 23 new |
+| nld_giaoduc, nld_tuyensinh | Người Lao Động (now served at tuoitre.vn/nld/) | RSS | 30/15, 30/8 |
+| sggp_giaoduc | Sài Gòn Giải Phóng | RSS | 30/6 |
+| baochinhphu_giaoduc | Báo Điện tử Chính phủ | RSS | 30/27 |
+| tienphong_giaoduc | Tiền Phong | RSS | 30/27 (tuyen-sinh-212 feed is a different section → not added) |
+| nhandan_giaoduc | Nhân Dân | RSS | 30/24 |
+| vietnamplus_giaoduc | VietnamPlus | RSS | 30/4 |
+| giaoducvn_home | Tạp chí Giáo dục Việt Nam | RSS | 30/22 |
+| vtv_giaoduc, vtv_tuyensinh | VTV | RSS | 30/22, 30/15 |
+| znews_giaoduc | Znews (links on *.zingnews.vn) | RSS | 15/11 |
+| thanhnien_duhoc, tuoitre_tuyensinh | Thanh Niên Du học, Tuổi Trẻ Tuyển sinh | RSS | 30/27, 30/27 |
+| uni_ulis | ĐH Ngoại ngữ – ĐHQGHN | RSS | 9/9 |
+| uni_hnue | ĐH Sư phạm Hà Nội | html_list | 24/24 |
+| uni_ued, uni_ufl, uni_ufl_notices | ĐH Sư phạm / ĐH Ngoại ngữ – ĐH Đà Nẵng | RSS | 10/10 each |
+| uni_ueh | ĐH Kinh tế TP.HCM | html_list | 5/5 |
+
+Not added (disabled with reason): ĐH Sư phạm Huế (no article links in HTML), ĐH Vinh (403 to bots), ĐH Quy Nhơn (no list pattern), Lao Động / Báo Pháp luật / Báo Tin tức / VOV (no working RSS or 403).
+
 ## Rules applied
 
 * RSS/API first, list pages next; no browser automation in this build.
