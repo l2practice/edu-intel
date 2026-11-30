@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { normalizeForQuote } from "./html";
 import { sha256Hex } from "./hash";
-import { coerceGlance, GLANCE_INSTRUCTION, GlanceOutput, glanceItemSchema, LEGAL_DATE_KINDS, stripBold, verifyGlance } from "./glance";
+import { coerceGlance, GLANCE_INSTRUCTION, GlanceOutput, glanceItemSchema, stripBold, verifyGlance } from "./glance";
 import { isDateOnly } from "./time";
 
 /**
@@ -13,7 +13,7 @@ import { isDateOnly } from "./time";
  *  4. dates must be backed by a validated quote  → otherwise null + needsReview
  * Nothing produced here becomes "confirmed": legal dates land as `ai_extracted`.
  */
-export const PROMPT_VERSION = "glance-v1";
+export const PROMPT_VERSION = "brief-v1";
 
 export const AiEvidence = z.object({
   sourceId: z.string().min(1).max(80),
@@ -44,7 +44,7 @@ export const AnalysisOutput = z.object({
   proposedActions: z.array(z.object({ title: z.string().max(200), dueDate: z.string().refine(isDateOnly).nullable().optional() })).max(5).default([]),
   timeline: z.array(AiDate).max(10).default([]),
   insufficientEvidence: z.boolean().default(false),
-  /** "At a Glance" block (prompt glance-v1+); absent on older analyses. */
+  /** Brief "At a Glance" (prompt brief-v1+); absent on older analyses. */
   glance: GlanceOutput.nullable().optional(),
 });
 export type AnalysisOutput = z.infer<typeof AnalysisOutput>;
@@ -194,7 +194,8 @@ export function validateCitations(a: AnalysisOutput, sources: AiSourceDoc[]): Ci
     if (!ok) droppedDates++;
     return ok;
   });
-  const g = a.glance ? verifyGlance(a.glance, (e) => quoteFound(e.quote, byId.get(e.sourceId)), normalizeForQuote) : null;
+  const own = byId.get(a.itemId) ?? [...byId.values()][0];
+  const g = a.glance ? verifyGlance(a.glance, (q) => quoteFound(q, own), normalizeForQuote) : null;
   if (g) droppedClaims += g.dropped;
   const analysis: AnalysisOutput = {
     ...a,
@@ -204,7 +205,7 @@ export function validateCitations(a: AnalysisOutput, sources: AiSourceDoc[]): Ci
     glance: g?.glance ?? a.glance ?? null,
     insufficientEvidence: a.insufficientEvidence || summary.length === 0 || droppedClaims > 0,
   };
-  return { analysis, droppedClaims, droppedDates, empty: summary.length === 0 };
+  return { analysis, droppedClaims, droppedDates, empty: summary.length === 0 && !(g?.glance.sections.length) };
 }
 
 /** Strip code fences and parse; returns null on any failure. */
@@ -351,16 +352,29 @@ export function coerceAnalyses(raw: unknown, defaultItemId?: string): AnalysisOu
     const rel = (a.relevance ?? {}) as Record<string, unknown>;
     const level = ["high", "medium", "low", "none"].includes(String(rel.level)) ? (rel.level as "high") : "medium";
     const glance = coerceGlance(a, itemId);
-    // glance-v1 replies use keyPoints/whatsNew/audience/actions/keyDates; older ones the legacy names.
-    const legacyTimeline = a.timeline ?? (glance ? glance.keyDates.filter((d) => (LEGAL_DATE_KINDS as readonly string[]).includes(d.kind)) : []);
-    const legacyActions = a.proposedActions ?? (glance ? glance.actions.map((x) => ({ title: stripBold(x.task), dueDate: x.deadline ?? null })) : []);
+    // Brief replies carry sections; derive the legacy fields other features use:
+    // quoted lines → summary claims; checklist lines → proposed tasks; dated lines under an
+    // "hiệu lực"/"hạn" field → AI-proposed legal events (still owner-reviewed).
+    const quoted = glance ? glance.sections.flatMap((sec) => sec.items.filter((i) => i.quote).map((i) => ({ sec, i }))) : [];
+    // Metadata fields (số hiệu, ngày, cơ quan…) go last so summary[0] — used by the Glance "Bản tin AI" — is substance.
+    const meta = /số hiệu|ngày ban hành|cơ quan|tên văn bản|độ tin cậy|nguồn lực/i;
+    const ranked = [...quoted.filter(({ sec }) => !meta.test(sec.title)), ...quoted.filter(({ sec }) => meta.test(sec.title))];
+    const legacySummary = a.summary ?? ranked.slice(0, 5).map(({ i }) => ({ text: stripBold(i.text), evidence: [{ sourceId: itemId, quote: i.quote, locator: i.locator }] }));
+    const legacyActions =
+      a.proposedActions ?? (glance ? glance.sections.filter((sec) => sec.form === "checklist").flatMap((sec) => sec.items.map((i) => ({ title: stripBold(i.text), dueDate: i.date ?? null }))) : []);
+    const legacyTimeline =
+      a.timeline ??
+      quoted
+        .filter(({ i }) => i.date)
+        .map(({ sec, i }) => ({ kind: /hiệu lực/i.test(sec.title) ? "effective" : /hạn|deadline/i.test(sec.title) ? "deadline" : null, date: i.date, provision: i.locator, evidence: { sourceId: itemId, quote: i.quote, locator: i.locator } }))
+        .filter((t) => t.kind);
     const parsed = AnalysisOutput.safeParse({
       itemId,
       glance,
-      summary: arr(a.keyPoints ?? a.summary).map((c) => coerceClaim(c, itemId)).filter(Boolean).slice(0, 5),
-      changes: arr(a.whatsNew ?? a.changes).map((c) => coerceClaim(c, itemId)).filter(Boolean).slice(0, 5),
+      summary: arr(legacySummary).map((c) => coerceClaim(c, itemId)).filter(Boolean).slice(0, 5),
+      changes: arr(a.changes).map((c) => coerceClaim(c, itemId)).filter(Boolean).slice(0, 5),
       relevance: { level, reason: str(rel.reason, 400) ?? "" },
-      affectedAudience: arr(a.audience ?? a.affectedAudience).map((s) => str(s, 100)).filter(Boolean).slice(0, 6),
+      affectedAudience: arr(a.affectedAudience).map((s) => str(s, 100)).filter(Boolean).slice(0, 6),
       proposedActions: arr(legacyActions)
         .map((p) => (typeof p === "string" ? { title: str(p, 200) } : { title: str((p as Record<string, unknown>)?.title, 200), dueDate: date((p as Record<string, unknown>)?.dueDate) }))
         .filter((p) => p.title)
@@ -377,7 +391,7 @@ export function coerceAnalyses(raw: unknown, defaultItemId?: string): AnalysisOu
         .slice(0, 10),
       insufficientEvidence: a.insufficientEvidence === true,
     });
-    if (parsed.success && parsed.data.summary.length) out.push(parsed.data);
+    if (parsed.success && (parsed.data.summary.length || parsed.data.glance?.sections.length)) out.push(parsed.data);
   }
   return out;
 }

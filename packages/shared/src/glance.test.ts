@@ -9,7 +9,7 @@ const SRC = [
     itemId: "it1",
     title: "Công văn rà soát đề cương",
     url: "https://dnu.edu.vn/x",
-    text: "Đề nghị các khoa rà soát đề cương chi tiết học phần và nộp về Phòng Đào tạo trước ngày 15/12/2026. Định mức giảng dạy tăng từ 270 tiết lên 300 tiết.",
+    text: "Công văn số 123/ĐHĐN-ĐT. Đề nghị các khoa rà soát đề cương chi tiết học phần và nộp về Phòng Đào tạo trước ngày 15/12/2026. Định mức giảng dạy tăng từ 270 tiết lên 300 tiết.",
   },
 ];
 
@@ -20,61 +20,41 @@ const reply = {
       docType: "cong_van",
       status: "official",
       tldr: "Các khoa **rà soát đề cương** và nộp trước **15/12/2026**.",
-      actionable: { know: "Rà soát đề cương", change: null, impact: "Tổ trưởng phân công", do: "Nộp đề cương", when: "**15/12/2026**" },
-      keyPoints: [{ text: "Rà soát đề cương chi tiết", nature: "fact", evidence: [{ sourceId: "it1", quote: "rà soát đề cương chi tiết học phần" }] }],
-      keyFigures: [
-        { value: "300 tiết", label: "Định mức mới", evidence: { sourceId: "it1", quote: "tăng từ 270 tiết lên 300 tiết" } },
-        { value: "320 tiết", label: "Bịa", evidence: { sourceId: "it1", quote: "tăng từ 270 tiết lên 300 tiết" } },
+      sections: [
+        { title: "Số hiệu & cơ quan ban hành", form: "bullets", items: [{ text: "123/ĐHĐN-ĐT", quote: "Công văn số 123/ĐHĐN-ĐT" }] },
+        { title: "Nhiệm vụ cần thực hiện", form: "checklist", items: [{ text: "Rà soát đề cương chi tiết", label: "Các khoa", quote: "rà soát đề cương chi tiết học phần" }, { text: "Họp tổ", quote: "câu này không có trong nguồn" }] },
+        { title: "Thời hạn hoàn thành", form: "timeline", items: [{ text: "Nộp Phòng Đào tạo", date: "2026-12-15", quote: "nộp về Phòng Đào tạo trước ngày 15/12/2026" }, { text: "Sai ngày", date: "2026-12-20", quote: "nộp về Phòng Đào tạo trước ngày 15/12/2026" }] },
+        { title: "Số liệu", form: "metrics", items: [{ value: "300 tiết", text: "Định mức mới", quote: "tăng từ 270 tiết lên 300 tiết" }, { value: "320 tiết", text: "Bịa", quote: "tăng từ 270 tiết lên 300 tiết" }] },
+        { title: "Tác động", form: "bullets", items: [{ text: "AI: Tổ trưởng cần phân công sớm" }] },
+        { title: "Trống", form: "bullets", items: [] },
       ],
-      keyDates: [
-        { date: "2026-12-15", kind: "deadline", label: "Hạn nộp", evidence: { sourceId: "it1", quote: "nộp về Phòng Đào tạo trước ngày 15/12/2026" } },
-        { date: "2026-12-20", kind: "deadline", label: "Sai ngày", evidence: { sourceId: "it1", quote: "nộp về Phòng Đào tạo trước ngày 15/12/2026" } },
-      ],
-      beforeAfter: [{ aspect: "Định mức giảng dạy", before: "270 tiết", after: "300 tiết", evidence: { sourceId: "it1", quote: "tăng từ 270 tiết lên 300 tiết" } }],
-      actions: [
-        { task: "Nộp đề cương", owner: "Các khoa", deadline: "2026-12-15", required: true, evidence: { sourceId: "it1", quote: "nộp về Phòng Đào tạo trước ngày 15/12/2026" } },
-        { task: "Họp tổ", required: true, evidence: { sourceId: "it1", quote: "câu này không có trong nguồn" } },
-        { task: "Chuẩn bị minh chứng", required: false },
-      ],
-      roleImpact: [
-        { role: "to_truong", level: 4, reason: "Phân công rà soát" },
-        { role: "to_truong", level: 1, reason: "trùng" },
-        { role: "nghien_cuu", level: 9, reason: "ngoài thang" },
-      ],
-      keywords: ["đề cương", "CLO", "PLO"],
       relevance: { level: "high", reason: "Đào tạo" },
     },
   ],
 };
 
-describe("At a Glance analysis", () => {
+describe("Brief (At a Glance) analysis", () => {
   const [a] = coerceAnalyses(reply);
-  it("maps glance fields onto the legacy shape used by reminders and tasks", () => {
-    expect(a!.glance?.docType).toBe("cong_van");
-    expect(a!.summary).toHaveLength(1);
-    expect(a!.summary[0]!.nature).toBe("fact");
-    expect(a!.timeline.map((t) => t.date)).toEqual(["2026-12-15", "2026-12-20"]);
-    expect(a!.proposedActions.map((p) => p.title)).toContain("Nộp đề cương");
-    expect(a!.glance!.roleImpact).toEqual([
-      { role: "to_truong", level: 4, reason: "Phân công rà soát" },
-      { role: "nghien_cuu", level: 4, reason: "ngoài thang" },
-    ]);
+  it("keeps the owner's fields, drops empty ones and derives legacy fields", () => {
+    const g = a!.glance!;
+    expect(g.sections.map((s) => s.title)).toEqual(["Số hiệu & cơ quan ban hành", "Nhiệm vụ cần thực hiện", "Thời hạn hoàn thành", "Số liệu", "Tác động"]);
+    // Substance first: the Glance "Bản tin AI" uses summary[0].
+    expect(a!.summary[0]!.text).toBe("Rà soát đề cương chi tiết");
+    expect(a!.proposedActions.map((p) => p.title)).toContain("Rà soát đề cương chi tiết");
+    expect(a!.timeline.map((t) => [t.kind, t.date])).toEqual([["deadline", "2026-12-15"], ["deadline", "2026-12-20"]]);
   });
-  it("drops figures and dates not inside their quote, and downgrades uncited 'required' actions", () => {
-    const { analysis, droppedClaims, droppedDates } = validateCitations(a!, SRC);
+  it("drops lines whose quote is fabricated or whose date/number is not inside the quote", () => {
+    const { analysis, empty } = validateCitations(a!, SRC);
     const g = analysis.glance!;
-    expect(g.keyFigures.map((f) => f.value)).toEqual(["300 tiết"]);
-    expect(g.keyDates.map((d) => d.date)).toEqual(["2026-12-15"]);
-    expect(g.beforeAfter).toHaveLength(1);
-    expect(g.actions.map((x) => [x.task, x.required, x.deadline ?? null])).toEqual([
-      ["Nộp đề cương", true, "2026-12-15"],
-      ["Họp tổ", false, null],
-      ["Chuẩn bị minh chứng", false, null],
-    ]);
-    expect(droppedClaims).toBeGreaterThanOrEqual(3);
-    expect(droppedDates).toBe(1);
+    const texts = g.sections.flatMap((s) => s.items.map((i) => i.text));
+    expect(texts).not.toContain("Họp tổ");
+    expect(texts).not.toContain("Sai ngày");
+    expect(texts).not.toContain("Bịa");
+    expect(texts).toContain("AI: Tổ trưởng cần phân công sớm");
+    expect(analysis.timeline.map((t) => t.date)).toEqual(["2026-12-15"]);
+    expect(empty).toBe(false);
   });
-  it("still reads analyses in the older prompt shape (no glance block)", () => {
+  it("still reads analyses in the older prompt shape (no brief)", () => {
     const [old] = coerceAnalyses({ analyses: [{ itemId: "it1", summary: [{ text: "x", evidence: [{ sourceId: "it1", quote: "rà soát đề cương" }] }], relevance: { level: "low", reason: "" } }] });
     expect(old!.glance).toBeNull();
     expect(old!.summary).toHaveLength(1);

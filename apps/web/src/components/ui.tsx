@@ -338,7 +338,6 @@ export function DocumentCard({ item, onOpen, selected }: { item: ItemView; onOpe
           <Badge tone="warn" title="Tin có nhắc đến văn bản / quyết sách">📄 {item.policy.refs[0] ?? "Văn bản/chính sách"}</Badge>
         )}
         {(item.aiBrief?.status === "draft" || item.aiBrief?.status === "proposal") && <Badge tone="warn">{item.aiBrief.status === "draft" ? "Dự thảo" : "Đề xuất"}</Badge>}
-        {item.aiBrief?.topLevel != null && item.aiBrief.topLevel >= 3 && <Badge tone={item.aiBrief.topLevel === 4 ? "bad" : "warn"} title="AI đánh giá mức liên quan tới vai trò của bạn">Liên quan {item.aiBrief.topLevel === 4 ? "rất cao" : "cao"}</Badge>}
         {item.pinned && <Pin size={13} className="text-brand" aria-label="Đã ghim" />}
         {item.saved && <Star size={13} className="text-warn" aria-label="Đã lưu" />}
       </div>
@@ -355,8 +354,8 @@ export function DocumentCard({ item, onOpen, selected }: { item: ItemView; onOpe
           </p>
           {(item.aiBrief.do || item.aiBrief.when) && (
             <p className="line-clamp-1 text-muted">
-              {item.aiBrief.do && <><b className="text-[10px] tracking-wide text-brand">DO</b> {stripBold(item.aiBrief.do)} </>}
-              {item.aiBrief.when && <><b className="ml-1 text-[10px] tracking-wide text-bad">WHEN</b> {stripBold(item.aiBrief.when)}</>}
+              {item.aiBrief.do && <>☐ {stripBold(item.aiBrief.do)} </>}
+              {item.aiBrief.when && <b className="ml-1 text-bad">⏰ {stripBold(item.aiBrief.when)}</b>}
             </p>
           )}
         </div>
