@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, BellRing, Check, ExternalLink, Eye, EyeOff, FileDown, FileText, Pin, Sparkles, Star, Upload, X } from "lucide-react";
 import { PdfViewer } from "./PdfViewer";
 import { GlanceAnalysis, Rich, type StoredAnalysis } from "./GlanceAnalysis";
+import { setReadEverywhere } from "../lib/readState";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, apiRaw, get, post } from "../lib/api";
 import { appNow } from "../lib/clock";
@@ -42,8 +43,25 @@ export function ItemDetail({ id, onClose }: { id: string; onClose: () => void })
   }, [id, onClose]);
   const setState = useMutation({
     mutationFn: (b: Record<string, unknown>) => post(`/api/items/${id}/state`, b),
-    onSuccess: () => qc.invalidateQueries(),
+    onMutate: (b) => {
+      if (typeof b.read === "boolean") setReadEverywhere(qc, id, b.read);
+    },
+    onSuccess: (_r, b) => {
+      // Read/unread is already reflected everywhere; only counters need a refresh.
+      if (Object.keys(b).length === 1 && "read" in b) void qc.invalidateQueries({ queryKey: ["glance"] });
+      else void qc.invalidateQueries();
+    },
   });
+  // Opening an item marks it read (once per opening; the eye button can still mark it unread).
+  const autoRead = useRef<string | null>(null);
+  const loadedRead = q.data?.item.read;
+  useEffect(() => {
+    if (loadedRead === false && autoRead.current !== id) {
+      autoRead.current = id;
+      setState.mutate({ read: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, loadedRead]);
   const confirm = useMutation({
     mutationFn: ({ ev, decision }: { ev: string; decision: "confirm" | "reject" }) => post(`/api/legal/events/${ev}/confirm`, { decision }),
     onSuccess: () => qc.invalidateQueries(),

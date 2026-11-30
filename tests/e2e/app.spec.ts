@@ -183,3 +183,19 @@ test("Glance keeps 'new since last visit' when switching tabs inside the app", a
   await page.evaluate(() => { history.pushState({}, "", "/"); dispatchEvent(new PopStateEvent("popstate")); });
   await expect(stat).toHaveText(before!);
 });
+
+test("opening an item marks it read everywhere (unread dot disappears on other tabs too)", async ({ page }) => {
+  await enterDemo(page);
+  await page.evaluate(() => { history.pushState({}, "", "/kho-luu-tru?q=90/2026/TT-BGDĐT"); dispatchEvent(new PopStateEvent("popstate")); });
+  const card = page.locator("article", { has: page.getByRole("button", { name: /Thông tư số 90\/2026\/TT-BGDĐT/ }) }).first();
+  await expect(card.getByRole("img", { name: "Chưa đọc" })).toBeVisible();
+  await card.getByRole("button", { name: /Thông tư số 90\/2026\/TT-BGDĐT/ }).click();
+  await expect(page.getByRole("dialog").getByRole("button", { name: "Đánh dấu chưa đọc" })).toBeVisible();
+  await page.getByRole("dialog").getByRole("button", { name: /Đóng chi tiết/ }).click();
+  await expect(card.getByRole("img", { name: "Chưa đọc" })).toHaveCount(0);
+  // Same item on another tab shows as read.
+  await page.evaluate(() => { history.pushState({}, "", "/chinh-sach"); dispatchEvent(new PopStateEvent("popstate")); });
+  const again = page.locator("article", { has: page.getByRole("button", { name: /Thông tư số 90\/2026\/TT-BGDĐT/ }) }).first();
+  await expect(again).toBeVisible();
+  await expect(again.getByRole("img", { name: "Chưa đọc" })).toHaveCount(0);
+});
