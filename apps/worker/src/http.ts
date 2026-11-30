@@ -38,8 +38,13 @@ export function errorResponse(e: unknown): Response {
     console.error("setup", known.code);
     return json({ error: known.code, message: known.message }, 503);
   }
-  console.error("unhandled", e instanceof Error ? e.name : typeof e);
+  // Log name + message with URLs and long opaque strings redacted, so `wrangler tail` can diagnose.
+  console.error("unhandled", e instanceof Error ? `${e.name}: ${redact(e.message)}` : typeof e);
   return json({ error: "internal", message: "Lỗi máy chủ" }, 500);
+}
+
+export function redact(s: string): string {
+  return s.replace(/https?:\/\/\S+/g, "<url>").replace(/[A-Za-z0-9_\-.]{40,}/g, "<redacted>").slice(0, 300);
 }
 
 export function classifySetupError(msg: string): { code: string; message: string } | null {

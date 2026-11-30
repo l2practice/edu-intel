@@ -78,7 +78,11 @@ export class FirestoreStore implements DocStore {
   private base: string;
 
   constructor(serviceAccountJson: string, private projectId: string, private fetchImpl: typeof fetch = fetch) {
-    this.sa = JSON.parse(serviceAccountJson) as ServiceAccount;
+    try {
+      this.sa = JSON.parse(serviceAccountJson) as ServiceAccount;
+    } catch {
+      throw new Error("invalid service account json");
+    }
     if (!this.sa.client_email || !this.sa.private_key) throw new Error("invalid service account json");
     this.base = `projects/${projectId}/databases/(default)/documents`;
   }
@@ -86,7 +90,9 @@ export class FirestoreStore implements DocStore {
   private async token(): Promise<string> {
     const now = Math.floor(Date.now() / 1000);
     if (tokenCache && tokenCache.email === this.sa.client_email && tokenCache.exp - 60 > now) return tokenCache.token;
-    const key = await importPKCS8(this.sa.private_key, "RS256");
+    const key = await importPKCS8(this.sa.private_key, "RS256").catch(() => {
+      throw new Error("invalid service account json");
+    });
     const assertion = await new SignJWT({ scope: "https://www.googleapis.com/auth/datastore" })
       .setProtectedHeader({ alg: "RS256", typ: "JWT" })
       .setIssuer(this.sa.client_email)
