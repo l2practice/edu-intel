@@ -77,7 +77,7 @@ export class FirestoreStore implements DocStore {
   private sa: ServiceAccount;
   private base: string;
 
-  constructor(serviceAccountJson: string, private projectId: string, private fetchImpl: typeof fetch = fetch) {
+  constructor(serviceAccountJson: string, private projectId: string, private fetchImpl: typeof fetch = (input, init) => fetch(input, init)) {
     try {
       this.sa = JSON.parse(serviceAccountJson) as ServiceAccount;
     } catch {
