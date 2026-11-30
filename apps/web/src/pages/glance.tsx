@@ -91,11 +91,10 @@ export function GlancePage() {
             </div>
 
             <section aria-labelledby="brief-h" className="page-panel relative overflow-hidden rounded-2xl border border-line bg-card p-5">
-              <div className="flex flex-col gap-3 md:flex-row md:items-center">
-                <h2 id="brief-h" className="flex shrink-0 items-center gap-2 text-lg font-semibold text-navy md:w-40 md:border-r md:border-line md:pr-4">
-                  <Sparkles size={22} className="text-brand" aria-hidden /> Bản tin AI
-                </h2>
-                <div className="min-w-0 flex-1 md:pr-24">
+              <h2 id="brief-h" className="mb-4 flex items-center gap-2 border-b border-line pb-3 text-xl font-bold tracking-tight text-navy">
+                <Sparkles size={23} className="text-brand" aria-hidden /> Bản tin AI
+              </h2>
+              <div className="min-w-0 md:pr-24">
                   {d.briefing.points.length ? (
                     <ul className="grid gap-1.5">
                       {d.briefing.points.map((p) => (
@@ -110,7 +109,6 @@ export function GlancePage() {
                     <p className="font-medium text-navy">{d.briefing.note}</p>
                   )}
                   <p className="mt-1 text-xs text-muted">Chỉ gồm các ý AI đã được đối chiếu nguyên văn với nguồn. Tạo lúc {formatVnDateTime(d.briefing.generatedAt)}.</p>
-                </div>
               </div>
               <span aria-hidden className="pointer-events-none absolute -bottom-6 right-4 hidden h-24 w-28 rounded-full bg-gradient-to-tr from-info-bg to-transparent md:block" />
               <span aria-hidden className="pointer-events-none absolute bottom-4 right-8 hidden rotate-[-8deg] rounded-lg bg-brand px-2.5 py-1.5 text-sm font-bold text-white shadow-md md:block">AI</span>
