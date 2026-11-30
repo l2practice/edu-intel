@@ -172,3 +172,14 @@ test("Glance: icon stats, AI briefing card, region cards and timeline", async ({
   for (const t of ["Quốc gia", "Đồng Nai", "Đại học / DNU"]) await expect(page.getByRole("region", { name: t })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Mốc hiệu lực & hạn sắp tới" })).toBeVisible();
 });
+
+test("Glance keeps 'new since last visit' when switching tabs inside the app", async ({ page }) => {
+  await enterDemo(page);
+  const stat = page.locator("div.text-xs", { hasText: /^Mới từ lần xem trước$/ }).locator("xpath=following-sibling::div").first();
+  const before = await stat.textContent();
+  expect(Number(before)).toBeGreaterThan(0);
+  await page.evaluate(() => { history.pushState({}, "", "/tuyen-sinh/cu-nhan"); dispatchEvent(new PopStateEvent("popstate")); });
+  await expect(page.getByRole("heading", { level: 1, name: "Tuyển sinh cử nhân" })).toBeVisible();
+  await page.evaluate(() => { history.pushState({}, "", "/"); dispatchEvent(new PopStateEvent("popstate")); });
+  await expect(stat).toHaveText(before!);
+});
