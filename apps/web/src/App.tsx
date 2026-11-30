@@ -7,7 +7,7 @@ import { Button, Card } from "./components/ui";
 import { ApiError, clearTransport, get, httpTransport, setTransport } from "./lib/api";
 import { idToken, onUser, signInWithGoogle, signOutAndClear } from "./lib/auth";
 import { setFrozenNow } from "./lib/clock";
-import { isConfigured } from "./lib/config";
+import { firebaseReady, isConfigured } from "./lib/config";
 import { DnuDocsPage, UniversitiesPage, BenchmarkPage } from "./pages/dnu";
 import { GlancePage } from "./pages/glance";
 import { AdmissionsPage, ArchivePage, DongNaiPage, NewsPage, PolicyPage, SavedPage } from "./pages/lists";
@@ -25,7 +25,13 @@ const queryClient = new QueryClient({
   },
 });
 
-type Phase = { k: "boot" } | { k: "setup" } | { k: "signin"; error?: string } | { k: "denied"; email: string } | { k: "ready"; user: string | null; demo: boolean };
+type Phase =
+  | { k: "boot" }
+  | { k: "setup" }
+  | { k: "signin"; error?: string }
+  | { k: "denied"; email: string; uid: string }
+  | { k: "backend"; email: string; uid: string; reason: "not_configured" | "unreachable" }
+  | { k: "ready"; user: string | null; demo: boolean };
 
 function isDemoRequested(): boolean {
   try {
@@ -67,7 +73,7 @@ export function App() {
       void startDemo();
       return;
     }
-    if (!isConfigured) {
+    if (!firebaseReady) {
       setPhase({ k: "setup" });
       return;
     }
@@ -78,13 +84,19 @@ export function App() {
         setPhase({ k: "signin" });
         return;
       }
+      const who = { email: u.email ?? "(không có email)", uid: u.uid };
+      if (!isConfigured) {
+        setPhase({ k: "backend", ...who, reason: "not_configured" });
+        return;
+      }
       setTransport(httpTransport(idToken), "live");
       try {
         await get("/api/prefs"); // verifies owner on the server
         setPhase({ k: "ready", user: u.email ?? u.uid, demo: false });
       } catch (e) {
-        if (e instanceof ApiError && e.status === 403) setPhase({ k: "denied", email: u.email ?? u.uid });
-        else setPhase({ k: "ready", user: u.email ?? u.uid, demo: false }); // offline etc: pages show honest errors
+        if (e instanceof ApiError && e.status === 403) setPhase({ k: "denied", ...who });
+        else if (e instanceof ApiError && (e.status === 0 || e.code === "misconfigured")) setPhase({ k: "backend", ...who, reason: "unreachable" });
+        else setPhase({ k: "ready", user: u.email ?? u.uid, demo: false }); // other errors: pages show honest errors
       }
     }).then((f) => (unsub = f));
     return () => unsub?.();
@@ -108,17 +120,37 @@ export function App() {
             <LogIn size={16} aria-hidden /> Đăng nhập bằng Google
           </Button>
           {phase.error && <p className="mt-2 text-sm text-bad">{phase.error}</p>}
+          <button type="button" onClick={startDemo} className="mt-4 text-sm text-brand hover:underline">Xem bản DEMO (dữ liệu mẫu, không cần đăng nhập)</button>
         </Card>
       </Centered>
     );
-  if (phase.k === "denied")
+  if (phase.k === "denied" || phase.k === "backend")
     return (
       <Centered>
-        <Card className="w-full max-w-sm text-center">
-          <ShieldCheck size={28} className="mx-auto text-bad" aria-hidden />
-          <h1 className="mt-2 font-semibold">Không có quyền truy cập</h1>
-          <p className="mt-1 text-sm text-muted">{phase.email} không phải chủ sở hữu ứng dụng này.</p>
-          <Button className="mt-4" onClick={signOut}>Đăng xuất</Button>
+        <Card className="w-full max-w-md">
+          {phase.k === "denied" ? (
+            <>
+              <ShieldCheck size={28} className="text-bad" aria-hidden />
+              <h1 className="mt-2 font-semibold">Không có quyền truy cập</h1>
+              <p className="mt-1 text-sm text-muted">{phase.email} không phải chủ sở hữu ứng dụng này.</p>
+            </>
+          ) : (
+            <>
+              <h1 className="font-semibold text-navy">Đã đăng nhập — {phase.reason === "not_configured" ? "phần máy chủ (Worker) chưa được cấu hình" : "chưa kết nối được máy chủ (Worker)"}</h1>
+              <p className="mt-1 text-sm text-muted">Tài khoản: {phase.email}</p>
+            </>
+          )}
+          <div className="mt-3 rounded-lg bg-bg p-3">
+            <div className="text-xs text-muted">UID Firebase của tài khoản này (dùng để cấu hình chủ sở hữu, không phải mật khẩu)</div>
+            <div className="mt-1 flex items-center gap-2">
+              <code className="min-w-0 flex-1 break-all text-sm">{phase.uid}</code>
+              <Button onClick={() => void navigator.clipboard?.writeText(phase.uid)}>Copy</Button>
+            </div>
+          </div>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Button onClick={signOut}>Đăng xuất</Button>
+            <Button variant="ghost" onClick={startDemo}>Xem bản DEMO</Button>
+          </div>
         </Card>
       </Centered>
     );

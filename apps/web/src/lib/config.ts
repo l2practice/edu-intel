@@ -8,4 +8,6 @@ export const firebaseConfig = {
 
 export const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/$/, "") ?? "";
 
-export const isConfigured = !!(firebaseConfig.apiKey && firebaseConfig.authDomain && firebaseConfig.projectId && API_BASE);
+/** Firebase sign-in can work before the Worker exists (lets the owner find their UID). */
+export const firebaseReady = !!(firebaseConfig.apiKey && firebaseConfig.authDomain && firebaseConfig.projectId);
+export const isConfigured = firebaseReady && !!API_BASE;

@@ -29,11 +29,13 @@ jobs:
         run: npm run build -w @eduintel/web
         env:
           VITE_BASE: /${{ github.event.repository.name }}/
-          # Optional, once the backend exists (public identifiers, not secrets):
-          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY }}
-          VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN }}
-          VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID }}
-          VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID }}
+          # Firebase web config identifies the project; it is public by design (security comes from
+          # Auth + the Worker's owner check + Firestore rules). Repo variables override these.
+          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY || 'AIzaSyAN9Ov1rb1bw00RqImmQwyhrkouD8iU6wU' }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN || 'edu-intel.firebaseapp.com' }}
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID || 'edu-intel' }}
+          VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID || '1:463619153454:web:295b482c6fd19c3db0c9bf' }}
+          # Worker URL (set as repo variable VITE_API_BASE once the Worker is deployed).
           VITE_API_BASE: ${{ vars.VITE_API_BASE }}
       - name: SPA fallback for deep links
         run: cp apps/web/dist/index.html apps/web/dist/404.html

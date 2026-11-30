@@ -643,8 +643,7 @@ route(
   async (c) => {
     const code = c.url.searchParams.get("code");
     const state = c.url.searchParams.get("state");
-    const back = new URL(c.env.ALLOWED_ORIGIN);
-    back.pathname = "/cong-van-dnu";
+    const back = new URL("cong-van-dnu", c.env.APP_URL ?? `${c.env.ALLOWED_ORIGIN}/`);
     if (!code || !state) {
       back.searchParams.set("drive", "denied");
       return Response.redirect(back.toString(), 302);
@@ -817,7 +816,7 @@ route("DELETE", "/api/docs/:id", async (c, p, uid) => {
 
 // ───────────────────────── Daily email digest ─────────────────────────
 
-route("GET", "/api/digest/preview", async (c) => json(await buildDigest(c.store, c.env, c.now, c.env.ALLOWED_ORIGIN)));
+route("GET", "/api/digest/preview", async (c) => json(await buildDigest(c.store, c.env, c.now, c.env.APP_URL ?? c.env.ALLOWED_ORIGIN)));
 
 /**
  * Called once a day by the owner's Google Apps Script, which emails the result with the owner's
@@ -833,7 +832,7 @@ route(
     // WebCrypto verify compares in constant time, so the secret can't be probed byte by byte.
     const ok = !!m && (await hmacVerify(c.env.DIGEST_SECRET, "digest", await hmacSign(m[1]!, "digest")));
     if (!ok) throw new HttpError(401, "bad_digest_token");
-    const d = await buildDigest(c.store, c.env, c.now, c.env.ALLOWED_ORIGIN);
+    const d = await buildDigest(c.store, c.env, c.now, c.env.APP_URL ?? c.env.ALLOWED_ORIGIN);
     await c.store.commit([audit("system", "digest_built", d.date, JSON.stringify(d.counts).slice(0, 400), c.now)]);
     return json(d);
   },
