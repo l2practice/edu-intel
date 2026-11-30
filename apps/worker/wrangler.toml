@@ -14,7 +14,7 @@ crons = ["*/15 * * * *"]
 [vars]
 ENVIRONMENT = "production"
 FIREBASE_PROJECT_ID = "edu-intel"
-OWNER_UID = "REPLACE_WITH_OWNER_FIREBASE_UID"
+OWNER_UID = "CuiUAEPJnOZKGAKAUYwj3GRsD5O2"
 ALLOWED_ORIGIN = "https://l2practice.github.io"
 APP_URL = "https://l2practice.github.io/edu-intel/"
 GEMINI_MODEL = "gemini-flash-lite-latest"
