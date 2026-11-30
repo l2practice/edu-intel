@@ -22,7 +22,7 @@ GEMINI_ENABLED = "false"
 QUOTA_MAX_CALLS_PER_DAY = "200"
 QUOTA_MAX_INPUT_TOKENS_PER_DAY = "400000"
 SCHEDULER_BATCH = "1"
-DRIVE_REDIRECT_URI = "https://eduintel-api.REPLACE.workers.dev/api/drive/callback"
+DRIVE_REDIRECT_URI = "https://eduintel-api.edragoncloud.workers.dev/api/drive/callback"
 
 [env.local]
 name = "eduintel-api-local"
