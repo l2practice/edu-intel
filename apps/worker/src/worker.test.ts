@@ -620,3 +620,50 @@ describe("Gemini error messages", () => {
     expect(m).toContain("Model không tồn tại");
   });
 });
+
+describe("Gemini relay (Apps Script)", () => {
+  const RELAY = "https://script.google.com/macros/s/AKfycbxTESTTESTTESTTESTTEST123/exec";
+  const SECRET = "abcdefghijklmnopqrstuvwxyz0123";
+  const item: Item = {
+    v: 1, id: "itR", kind: "news", sourceId: "x", alsoSeenIn: [], canonicalUrl: "https://tuoitre.vn/r.htm",
+    title: "Chuẩn đầu ra ngoại ngữ", excerpt: "Sinh viên sư phạm tiếng Anh phải đạt bậc 5.", author: null,
+    contentHash: "hR", visibility: "public", region: "national", topics: ["english"], relevance: 0.9, publishedAt: null, collectedAt: NOW.toISOString(),
+    lastCheckedAt: null, lastChangedAt: null, aiAnalyzedAt: null, legal: null, version: 1, analysisId: null,
+  };
+  it("sends every Gemini call through the relay with path, key and secret; never calls Google directly", async () => {
+    const { saveAiSettings, analyzeItems, validateModel } = await import("./gemini");
+    const store = new MemoryStore();
+    const e = env({ TOKEN_ENC_KEY: ENC_KEY, GEMINI_ENABLED: "true" });
+    await saveAiSettings(store, e, { apiKey: "AIzaSyTESTKEY0123456789abcdefghijklmn", relaySecret: SECRET, relayUrl: RELAY }, NOW);
+    const seen: { path: string; key: string; secret: string }[] = [];
+    const { f, calls } = mockFetch({
+      [RELAY]: async (req) => {
+        const b = (await req.json()) as { path: string; key: string; secret: string; body: string | null };
+        seen.push(b);
+        if (b.path.startsWith("models?")) return new Response(JSON.stringify({ status: 200, body: JSON.stringify({ models: [{ name: "models/gemini-flash-lite-latest", supportedGenerationMethods: ["generateContent"] }] }) }));
+        const reply = { candidates: [{ content: { parts: [{ text: JSON.stringify({ analyses: [{ itemId: "itR", docType: "tin_tuc", tldr: "SV sư phạm Anh phải đạt **bậc 5**.", sections: [{ title: "Sự kiện chính", form: "bullets", items: [{ text: "Yêu cầu bậc 5", quote: "phải đạt bậc 5" }] }], relevance: { level: "high", reason: "x" } }] }) }] } }] };
+        return new Response(JSON.stringify({ status: 200, body: JSON.stringify(reply) }));
+      },
+    });
+    expect((await validateModel(store, e, f)).ok).toBe(true);
+    const r = await analyzeItems(store, e, [item], { now: NOW, uid: "owner-1", fetchImpl: f });
+    expect(r.analyzed).toEqual(["itR"]);
+    expect(calls.every((c) => c.includes("script.google.com"))).toBe(true);
+    expect(seen.map((s) => s.path)).toEqual(["models?pageSize=200", "models/gemini-flash-lite-latest:generateContent"]);
+    expect(seen.every((s) => s.secret === SECRET && s.key.startsWith("AIza"))).toBe(true);
+    // Secrets are stored encrypted.
+    expect(JSON.stringify(store.dump())).not.toContain(SECRET);
+  });
+  it("explains a location refusal and a wrong relay secret", async () => {
+    const { geminiError, geminiCall } = await import("./gemini");
+    const loc = await geminiError(new Response(JSON.stringify({ error: { message: "User location is not supported for the API use.", status: "FAILED_PRECONDITION" } }), { status: 400 }));
+    expect(loc).toContain("Apps Script");
+    const { f } = mockFetch({ [RELAY]: () => new Response(JSON.stringify({ status: 403, body: JSON.stringify({ error: { message: "relay: secret mismatch" } }) })) });
+    const r = await geminiCall({ key: "k", relay: { url: RELAY, secret: "wrong" } }, f, "models?pageSize=200");
+    expect(await geminiError(r)).toContain("sai mật khẩu");
+  });
+  it("rejects relay URLs that are not an Apps Script web app", async () => {
+    const { saveAiSettings } = await import("./gemini");
+    await expect(saveAiSettings(new MemoryStore(), env({ TOKEN_ENC_KEY: ENC_KEY }), { relayUrl: "https://evil.example/exec" }, NOW)).rejects.toMatchObject({ code: "bad_relay_url" });
+  });
+});

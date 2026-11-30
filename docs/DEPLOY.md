@@ -65,3 +65,19 @@ Preview anytime in the app: **Cài đặt → Xem trước bản tin hôm nay**.
 - Worker: `npx wrangler deployments list` → `npx wrangler rollback <id>`; or set `GEMINI_ENABLED=false` / remove the cron trigger to stop background work immediately.
 - Pages: promote the previous deployment in the dashboard.
 - Data: Firestore has no free backups — export via Kho lưu trữ (JSON) before risky changes. Revoke Drive access at myaccount.google.com → Security → Third-party access.
+
+## Gemini "User location is not supported" (Cloudflare egress)
+
+Cloudflare runs the Worker in the data centre nearest the visitor. From Vietnam that is often
+Hong Kong, which the Gemini API refuses. Fix, free and in the UI: **Hệ thống → AI & hạn mức →
+Đường truyền qua Google Apps Script**:
+
+1. "Tạo mã Apps Script" (the app generates a relay secret, stores it encrypted, shows the script once).
+2. script.google.com → new project → paste → Save → Deploy → New deployment → Web app
+   (Execute as: Me · Who has access: Anyone) → authorise.
+3. Paste the Web app URL (`https://script.google.com/macros/s/…/exec`) → "Lưu link".
+4. "Kiểm tra khoá & model".
+
+The script (`packages/shared/src/relay.ts`) forwards only `models/<name>:generateContent` and
+`models?pageSize=N`, only with the secret, and stores nothing. The API key stays encrypted in the
+Worker and is sent per request Worker → Apps Script → Gemini (Google ↔ Google).
