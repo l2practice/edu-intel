@@ -87,6 +87,29 @@ export const SEED_SOURCES: Source[] = [
   seed({ defaultTopics: ["adm"], id: "moet_tuyensinh", name: "Bộ GD&ĐT — Cổng tuyển sinh", url: "https://tuyensinh.moet.gov.vn/ts/", homepage: "https://tuyensinh.moet.gov.vn/ts/", trustTier: "official_gov", type: "ministry", region: "national", adapter: "html_list", listConfig: { linkPattern: "^/ts/(van-ban|tin-tuc)/[^?#]+", itemMarker: null }, cadenceMinutes: 360, allowedHosts: ["tuyensinh.moet.gov.vn"], relevanceFilter: false, notes: "Văn bản + tin tức tuyển sinh chính thức." }),
   seed({ id: "gdtd_home", name: "Giáo dục & Thời đại (RSS trang chủ)", url: "https://giaoducthoidai.vn/rss/home.rss", homepage: "https://giaoducthoidai.vn/", trustTier: "press", type: "news", region: "national", adapter: "rss", cadenceMinutes: 60, allowedHosts: ["giaoducthoidai.vn"], notes: "Luôn gzip; feed trang chủ — cần tìm feed chuyên mục." }),
   seed({ id: "vnexpress_giaoduc", name: "VnExpress — Giáo dục (RSS)", url: "https://vnexpress.net/rss/giao-duc.rss", homepage: "https://vnexpress.net/", trustTier: "press", type: "news", region: "national", adapter: "rss", cadenceMinutes: 60, allowedHosts: ["vnexpress.net"], enabled: false, notes: "HTTP 404 với User-Agent của bot (29/11/2026). Tắt cho tới khi chủ sở hữu xác minh URL/điều khoản." }),
+  // ── More press RSS (probed 30/11/2026; gzip; 15–100 items each) ──
+  ...(
+    [
+      // id, name, RSS url, host, defaultTopics
+      ["dantri_giaoduc", "Dân trí — Giáo dục (RSS)", "https://dantri.com.vn/rss/giao-duc.rss", "dantri.com.vn", []],
+      ["nld_giaoduc", "Người Lao Động — Giáo dục (RSS)", "https://tuoitre.vn/nld/rss/giao-duc-khoa-hoc.rss", "tuoitre.vn", []],
+      ["nld_tuyensinh", "Người Lao Động — Tuyển sinh (RSS)", "https://tuoitre.vn/nld/rss/giao-duc-khoa-hoc/tuyen-sinh.rss", "tuoitre.vn", ["adm"]],
+      ["sggp_giaoduc", "Sài Gòn Giải Phóng — Giáo dục (RSS)", "https://www.sggp.org.vn/rss/giaoduc-74.rss", "sggp.org.vn", []],
+      ["baochinhphu_giaoduc", "Báo Điện tử Chính phủ — Giáo dục (RSS)", "https://baochinhphu.vn/giao-duc.rss", "baochinhphu.vn", []],
+      ["tienphong_giaoduc", "Tiền Phong — Giáo dục (RSS)", "https://tienphong.vn/rss/giao-duc-71.rss", "tienphong.vn", []],
+      ["nhandan_giaoduc", "Nhân Dân — Giáo dục (RSS)", "https://nhandan.vn/rss/giaoduc.rss", "nhandan.vn", []],
+      ["vietnamplus_giaoduc", "VietnamPlus — Giáo dục (RSS)", "https://www.vietnamplus.vn/rss/xahoi/giaoduc-150.rss", "vietnamplus.vn", []],
+      ["giaoducvn_home", "Tạp chí Giáo dục Việt Nam (RSS)", "https://giaoduc.net.vn/rss/home.rss", "giaoduc.net.vn", []],
+      ["vtv_giaoduc", "VTV — Giáo dục (RSS)", "https://vtv.vn/rss/giao-duc.rss", "vtv.vn", []],
+      ["vtv_tuyensinh", "VTV — Tuyển sinh (RSS)", "https://vtv.vn/rss/giao-duc/tuyen-sinh.rss", "vtv.vn", ["adm"]],
+      ["znews_giaoduc", "Znews — Giáo dục (RSS)", "https://znews.vn/rss/giao-duc.rss", "znews.vn", []],
+      ["thanhnien_duhoc", "Thanh Niên — Du học (RSS)", "https://thanhnien.vn/rss/giao-duc/du-hoc.rss", "thanhnien.vn", []],
+      ["tuoitre_tuyensinh", "Tuổi Trẻ — Tuyển sinh (RSS)", "https://tuoitre.vn/rss/tuyen-sinh.rss", "tuoitre.vn", ["adm"]],
+    ] as const
+  ).map(([id, name, url, host, topics]) =>
+    // Znews items link to *.zingnews.vn; NLD now redirects to tuoitre.vn/nld/.
+    seed({ id, name, url, homepage: new URL(url).origin + "/", trustTier: "press", type: "news", region: "national", adapter: "rss", cadenceMinutes: 120, allowedHosts: host === "znews.vn" ? [host, "zingnews.vn"] : [host], defaultTopics: [...topics], notes: "Thêm 30/11/2026 theo yêu cầu chủ sở hữu; bộ lọc liên quan giáo dục bật." }),
+  ),
   // ── Universities ──
   // Probed live 29/11/2026. Adapters: RSS where the site has one, otherwise html_list with a
   // per-site link pattern. Names/programs still need owner verification; nothing private is read.
@@ -116,6 +139,16 @@ export const SEED_SOURCES: Source[] = [
       ["eiu", "Trường ĐH Quốc tế Miền Đông (EIU) (RSS)", "https://eiu.edu.vn/feed/", "south", "rss", null, true, null],
       ["bvu", "Trường ĐH Bà Rịa – Vũng Tàu (RSS)", "https://bvu.edu.vn/feed/", "south", "rss", null, true, null],
       ["tgu", "Trường Đại học Tiền Giang", "https://tgu.edu.vn/", "mekong", "html_list", { linkPattern: "^/topic/\\?\\d+" }, true, null],
+      // Teacher-training / foreign-language universities nationwide (probed 30/11/2026).
+      ["ulis", "Trường ĐH Ngoại ngữ – ĐHQG Hà Nội (ULIS) (RSS)", "https://ulis.vnu.edu.vn/feed/", "other", "rss", null, true, "RSS WordPress."],
+      ["hnue", "Trường Đại học Sư phạm Hà Nội", "https://hnue.edu.vn/", "other", "html_list", { linkPattern: "^/tin-tuc/\\d+/[a-z0-9-]+\\.html$" }, true, "Tin trên trang chủ."],
+      ["ued", "Trường ĐH Sư phạm – ĐH Đà Nẵng (RSS)", "https://ued.udn.vn/feed/", "other", "rss", null, true, "RSS WordPress."],
+      ["ufl", "Trường ĐH Ngoại ngữ – ĐH Đà Nẵng (RSS)", "https://ufl.udn.vn/feed/", "other", "rss", null, true, "RSS WordPress."],
+      ["ufl_notices", "Trường ĐH Ngoại ngữ – ĐH Đà Nẵng — Thông báo (RSS)", "https://ufl.udn.vn/notices/feed/", "other", "rss", null, true, "Thông báo, tuyển sinh."],
+      ["ueh", "Trường Đại học Kinh tế TP.HCM (UEH)", "https://ueh.edu.vn/", "south", "html_list", { linkPattern: "^/[a-z-]+(/[a-z-]+)?/[a-z0-9-]+-\\d{5,6}$" }, true, "Tin trên trang chủ."],
+      ["dhsphue", "Trường ĐH Sư phạm – ĐH Huế", "https://dhsphue.edu.vn/", "other", "html_list", null, false, "Trang chủ không có liên kết bài viết trong HTML (30/11/2026)."],
+      ["vinhuni", "Trường Đại học Vinh", "https://vinhuni.edu.vn/", "other", "html_list", null, false, "HTTP 403 với bot — không vượt chặn."],
+      ["qnu", "Trường Đại học Quy Nhơn", "https://qnu.edu.vn/", "other", "html_list", null, false, "Chưa tìm được mẫu liên kết tin (30/11/2026)."],
       ["hcmute", "Trường ĐH Công nghệ Kỹ thuật TP.HCM", "https://hcmute.edu.vn/", "south", "html_list", null, false, "Trang chủ không có danh sách tin trong HTML — cần tìm trang tin/RSS."],
       ["vlu", "Trường Đại học Văn Lang", "https://www.vanlanguni.edu.vn/", "south", "html_list", null, false, "Hết thời gian kết nối (29/11/2026)."],
       ["tdu", "Trường Đại học Tây Đô", "https://www.tdu.edu.vn/", "mekong", "html_list", null, false, "Hết thời gian kết nối (29/11/2026)."],

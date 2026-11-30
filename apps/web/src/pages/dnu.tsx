@@ -291,7 +291,7 @@ export function UniversitiesPage() {
       <div className="mb-3 flex flex-wrap items-center gap-3 text-sm">
         <label className="flex items-center gap-2">Khu vực
           <select value={region} onChange={(e) => { setRegion(e.target.value); setSchool("all"); }} className="h-10 rounded-lg border border-line bg-card px-2">
-            <option value="all">Tất cả</option><option value="dong_nai">Đồng Nai</option><option value="south">Miền Nam</option><option value="mekong">ĐBSCL</option>
+            <option value="all">Tất cả</option><option value="dong_nai">Đồng Nai</option><option value="south">Miền Nam</option><option value="mekong">ĐBSCL</option><option value="other">Miền Bắc &amp; Trung</option>
           </select>
         </label>
         <label className="flex items-center gap-2">Trường
