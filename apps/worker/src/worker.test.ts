@@ -584,3 +584,14 @@ describe("lenient model output", () => {
     expect(modelFailureReason({ candidates: [{ finishReason: "MAX_TOKENS" }] })).toMatch(/MAX_TOKENS/);
   });
 });
+
+import { classifySetupError } from "./http";
+describe("setup error classification", () => {
+  it("maps Firestore setup failures to actionable codes", () => {
+    expect(classifySetupError('firestore 400: {"error":{"status":"FAILED_PRECONDITION","message":"The query requires an index"}}')?.code).toBe("firestore_index_missing");
+    expect(classifySetupError("firestore HTTP 403")?.code).toBe("firestore_forbidden");
+    expect(classifySetupError("firestore HTTP 404")?.code).toBe("firestore_missing");
+    expect(classifySetupError("service account token exchange failed: HTTP 400")?.code).toBe("service_account_invalid");
+    expect(classifySetupError("something else")).toBeNull();
+  });
+});
