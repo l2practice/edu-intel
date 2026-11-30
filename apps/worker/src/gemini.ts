@@ -282,8 +282,10 @@ export async function analyzeItems(store: DocStore, env: Env, items: Item[], opt
       });
       // Some models reject a large responseSchema with 400; retry once with JSON mode + prompt rules.
       if (r.status === 400 && useSchema) {
+        lastErr = await geminiError(r);
+        // A bad key or model fails the same way without the schema — don't spend a second call.
+        if (/API key|model|không hợp lệ|không tồn tại/i.test(lastErr)) break;
         useSchema = false;
-        lastErr = "HTTP 400";
         continue;
       }
       if (r.status === 429) {
@@ -299,7 +301,7 @@ export async function analyzeItems(store: DocStore, env: Env, items: Item[], opt
         return report;
       }
       if (!r.ok) {
-        lastErr = `HTTP ${r.status}`;
+        lastErr = await geminiError(r);
         break;
       }
       const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[]; promptFeedback?: { blockReason?: string }; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number } };
@@ -346,6 +348,30 @@ export async function analyzeItems(store: DocStore, env: Env, items: Item[], opt
     if (ops.length) await store.commit(ops);
   }
   return report;
+}
+
+/**
+ * Readable reason for a failed Gemini call, from Google's own error body. The body never contains
+ * the key, but anything key-shaped is masked anyway. Common cases get a Vietnamese fix-it hint.
+ */
+export async function geminiError(r: Response): Promise<string> {
+  let msg = "";
+  let status = "";
+  try {
+    const j = JSON.parse(await r.text()) as { error?: { message?: string; status?: string; details?: { reason?: string }[] } };
+    msg = j.error?.message ?? "";
+    status = j.error?.details?.find((d) => d.reason)?.reason ?? j.error?.status ?? "";
+  } catch {
+    /* non-JSON body */
+  }
+  msg = msg.replace(/AIza[0-9A-Za-z_-]{20,}/g, "AIza…").replace(/\s+/g, " ").slice(0, 220);
+  const hint =
+    /API_KEY_INVALID|API key not valid|API_KEY/i.test(status + msg) ? "API key không hợp lệ — vào Hệ thống → AI & hạn mức, dán lại key từ Google AI Studio"
+    : r.status === 404 || /not found|is not supported/i.test(msg) ? "Model không tồn tại hoặc không hỗ trợ — chọn model khác trong Hệ thống → AI & hạn mức"
+    : /SERVICE_DISABLED|has not been used|PERMISSION_DENIED/i.test(status + msg) ? "Dự án Google của key chưa bật Generative Language API hoặc key bị giới hạn"
+    : /location is not supported|FAILED_PRECONDITION/i.test(status + msg) ? "Gemini từ chối theo vùng/điều kiện tài khoản"
+    : null;
+  return `HTTP ${r.status}${hint ? ` — ${hint}` : ""}${msg ? ` (Google: ${msg})` : ""}`;
 }
 
 function generationConfig(useSchema: boolean) {
@@ -438,7 +464,7 @@ Dòng nêu ngày, số liệu, yêu cầu: quote là câu trích NGUYÊN VĂN t�
     await recordUsage(store, policy, opts.now, { rateLimited: 1, blockedUntil: until });
     return { ok: false, message: `Gemini trả 429 — tạm dừng tới ${until}` };
   }
-  if (!r.ok) return { ok: false, message: `Gemini lỗi HTTP ${r.status}` };
+  if (!r.ok) return { ok: false, message: await geminiError(r) };
   const j = (await r.json()) as { candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[]; promptFeedback?: { blockReason?: string }; usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number } };
   if (j.usageMetadata?.candidatesTokenCount) await recordUsage(store, policy, opts.now, { estOutputTokens: j.usageMetadata.candidatesTokenCount });
   const all = coerceAnalyses(parseModelJson(j.candidates?.[0]?.content?.parts?.filter((p) => !p.thought).map((p) => p.text ?? "").join("") ?? ""), item.id);
@@ -506,7 +532,7 @@ export async function extractDocument(store: DocStore, env: Env, d: PrivateDocum
     await recordUsage(store, policy, opts.now, { rateLimited: 1, blockedUntil: until });
     return { ok: false, message: `Gemini trả 429 — tạm dừng tới ${until}` };
   }
-  if (!r.ok) return { ok: false, message: `Gemini lỗi HTTP ${r.status}` };
+  if (!r.ok) return { ok: false, message: await geminiError(r) };
   const j = (await r.json()) as { candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[]; promptFeedback?: { blockReason?: string }; usageMetadata?: { candidatesTokenCount?: number } };
   if (j.usageMetadata?.candidatesTokenCount) await recordUsage(store, policy, opts.now, { estOutputTokens: j.usageMetadata.candidatesTokenCount });
   const o = coerceDocExtraction(parseModelJson(j.candidates?.[0]?.content?.parts?.filter((p) => !p.thought).map((p) => p.text ?? "").join("") ?? ""));

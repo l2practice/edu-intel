@@ -18,7 +18,7 @@
 | Requests/day | 100,000 | Single owner + cron (96/day) ≪ limit. |
 | CPU per invocation | 10 ms | 1 source per cron tick; parsers optimised (measured in **Node**, warm: Công báo list ≈ 6–8 ms, Tuổi Trẻ RSS ≈ 6 ms incl. hashing). **Not measured on workerd** — watch `wrangler tail` for `exceededCpu`; set heavy sources to `runner: "collector"`. |
 | Subrequests per invocation | 50 | One tick ≈ 1 fetch + ~6–12 Firestore calls + ≤ 1 Gemini call. |
-| Cron triggers | a few per account | One trigger (`*/15`). |
+| Cron triggers | a few per account | One trigger (`*/10`): ~144 ticks/day × ~150 reads ≈ 22k of 50k Firestore reads/day. |
 | Script size | 3 MB compressed | Bundle 1.0 MB raw / 185 KB gzip (dry-run). |
 
 ## Firestore (Spark) — *unverified*
