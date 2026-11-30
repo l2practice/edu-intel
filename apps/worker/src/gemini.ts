@@ -119,6 +119,8 @@ export async function saveAiSettings(store: DocStore, env: Env, patch: { apiKey?
     else if (env.ENVIRONMENT === "local") next.encKey = `plain:${k}`;
     else throw new HttpError(503, "no_enc_key", "Worker chưa có TOKEN_ENC_KEY để mã hoá khoá — đặt secret này trước");
     next.keyLast4 = k.slice(-4);
+    // First key ever saved without an explicit on/off choice: pasting a key means "use AI".
+    if (!cur.encKey && patch.enabled === undefined) next.enabled = true;
   }
   await store.commit([{ type: "set", col: COL.secrets(env.OWNER_UID), id: "gemini", data: next as unknown as Record<string, unknown> }]);
 }

@@ -182,7 +182,7 @@ export function ItemDetail({ id, onClose }: { id: string; onClose: () => void })
                   <div className="text-xs text-muted">Model {d.analysis.model} · {formatVnDateTime(d.analysis.createdAt)}</div>
                 </div>
               ) : (
-                <p className="text-sm text-muted">Chưa được phân tích{it.aiAnalyzedAt ? "" : " (AI có thể đang tắt hoặc chờ hạn mức)"}.</p>
+                <AnalyzeNow itemId={it.id} />
               )}
             </section>
 
@@ -253,6 +253,32 @@ function PdfAi({ itemId, hasPdf }: { itemId: string; hasPdf: boolean }) {
       {run.data && <p className={`mt-2 text-sm ${run.data.ok ? "text-ok" : "text-warn"}`}>{run.data.message}</p>}
       {run.isError && <p className="mt-2 text-sm text-bad">{run.error instanceof ApiError ? run.error.message : "Lỗi"}</p>}
       <p className="mt-1 text-xs text-muted">Văn bản công khai; dùng hạn mức Gemini (~1 lần gọi). Mốc thời gian AI đọc được cần bạn xác nhận trước khi nhắc hạn.</p>
+    </div>
+  );
+}
+
+interface AnalyzeReport { analyzed: string[]; cached: string[]; failed: { itemId: string; reason: string }[]; stoppedReason: string | null }
+
+/** Runs AI on this one item now (instead of waiting for the background queue) and says why if it can't. */
+function AnalyzeNow({ itemId }: { itemId: string }) {
+  const qc = useQueryClient();
+  const run = useMutation({
+    mutationFn: () => post<AnalyzeReport>("/api/ai/analyze", { itemIds: [itemId] }),
+    onSuccess: (r) => {
+      if (r.analyzed.length || r.cached.length) void qc.invalidateQueries({ queryKey: ["item", itemId] });
+    },
+  });
+  const r = run.data;
+  const problem = run.error ? (run.error as Error).message : r && !r.analyzed.length && !r.cached.length ? (r.failed[0]?.reason ?? r.stoppedReason ?? "AI không trả kết quả") : null;
+  return (
+    <div className="grid gap-2 text-sm">
+      <p className="text-muted">Chưa được phân tích. Tin mới được AI phân tích dần ở chế độ nền (vài tin mỗi 15 phút).</p>
+      <div>
+        <Button onClick={() => run.mutate()} disabled={run.isPending}>
+          <Sparkles size={16} aria-hidden /> {run.isPending ? "Đang phân tích…" : "Phân tích ngay"}
+        </Button>
+      </div>
+      {problem && <p className="text-bad">Không phân tích được: {problem}</p>}
     </div>
   );
 }
