@@ -2,6 +2,7 @@ import { type Evidence, formatDateOnly, formatVnDateTime, type LegalEvent } from
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, BellRing, Check, ExternalLink, Eye, EyeOff, FileDown, FileText, Pin, Sparkles, Star, Upload, X } from "lucide-react";
 import { PdfViewer } from "./PdfViewer";
+import { GlanceAnalysis, Rich, type StoredAnalysis } from "./GlanceAnalysis";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, apiRaw, get, post } from "../lib/api";
 import { appNow } from "../lib/clock";
@@ -12,7 +13,7 @@ interface Detail {
   evidence: Evidence[];
   events: LegalEvent[];
   versions: { id: string; version: number; capturedAt: string; diffSummary: string | null }[];
-  analysis: null | { model: string; createdAt: string; droppedClaims: number; quoteCheck?: string; output: { summary: { text: string; evidence: { sourceId: string; quote: string }[] }[]; relevance: { level: string; reason: string }; affectedAudience: string[]; proposedActions: { title: string }[]; insufficientEvidence: boolean } };
+  analysis: null | { model: string; createdAt: string; droppedClaims: number; quoteCheck?: string; output: { glance?: StoredAnalysis["output"]["glance"]; summary: { text: string; nature?: string | null; evidence: { sourceId: string; quote: string }[] }[]; changes: { text: string; nature?: string | null; evidence: { sourceId: string; quote: string }[] }[]; relevance: { level: string; reason: string }; affectedAudience: string[]; proposedActions: { title: string }[]; insufficientEvidence: boolean } };
 }
 
 const EVENT_LABEL: Record<string, string> = { issued: "Ban hành", published: "Đăng Công báo", effective: "Có hiệu lực", provision_effective: "Hiệu lực điều khoản", transitional_deadline: "Hạn chuyển tiếp", report_deadline: "Hạn báo cáo", expiry: "Hết hiệu lực", repeal: "Bãi bỏ", replacement: "Thay thế" };
@@ -114,7 +115,28 @@ export function ItemDetail({ id, onClose }: { id: string; onClose: () => void })
             {it.sourceId.startsWith("dongnai_sgddt") && (
               <p className="mt-2 text-xs text-muted">Sở GD&ĐT chỉ cho xem tệp trên trang của Sở (chặn tải trực tiếp và chặn nhúng) — bấm “Mở trang văn bản”.</p>
             )}
-            {it.excerpt && <p className="mt-3 text-sm">{it.excerpt}</p>}
+            <section className="mt-3" aria-labelledby="sec-ai">
+              <h3 id="sec-ai" className="mb-1.5 text-sm font-semibold">At a Glance</h3>
+              {it.kind === "legal" && <PdfAi itemId={it.id} hasPdf={!!it.legal?.attachments.some((a) => /\.pdf$/i.test(a.label))} />}
+              {d.analysis?.output.glance ? (
+                <GlanceAnalysis itemId={it.id} a={d.analysis as StoredAnalysis} />
+              ) : d.analysis ? (
+                <div className="grid gap-2 text-sm">
+                  {d.analysis.output.insufficientEvidence && <Badge tone="warn">Đã lược bỏ {d.analysis.droppedClaims} ý không kiểm chứng được</Badge>}
+                  <ul className="list-disc pl-5">
+                    {d.analysis.output.summary.map((s, i) => (
+                      <li key={i}><Rich text={s.text} /></li>
+                    ))}
+                  </ul>
+                  <div className="text-xs text-muted">Bản tóm tắt kiểu cũ · {d.analysis.model} · {formatVnDateTime(d.analysis.createdAt)}</div>
+                  {it.kind !== "legal" && <AnalyzeNow itemId={it.id} upgrade />}
+                </div>
+              ) : (
+                <AnalyzeNow itemId={it.id} />
+              )}
+            </section>
+
+            {it.excerpt && !d.analysis?.output.glance && <p className="mt-3 text-sm">{it.excerpt}</p>}
 
             {it.legal && (
               <section className="mt-4" aria-labelledby="sec-legal">
@@ -163,28 +185,6 @@ export function ItemDetail({ id, onClose }: { id: string; onClose: () => void })
                 {d.evidence.map((e) => <EvidenceLink key={e.id} url={e.sourceUrl} quote={e.quote} locator={`${e.locator ?? ""} · ${e.producedBy === "parser" ? "trích tự động" : e.producedBy === "ai" ? "AI trích, đã đối chiếu nguyên văn" : "chủ sở hữu"}`} />)}
               </section>
             )}
-
-            <section className="mt-4" aria-labelledby="sec-ai">
-              <h3 id="sec-ai" className="mb-1 text-sm font-semibold">Phân tích AI</h3>
-              {it.kind === "legal" && <PdfAi itemId={it.id} hasPdf={!!it.legal?.attachments.some((a) => /\.pdf$/i.test(a.label))} />}
-              {d.analysis ? (
-                <div className="grid gap-2 text-sm">
-                  {d.analysis.quoteCheck === "not_verifiable_pdf" && <Badge tone="warn">AI đọc từ PDF — trích dẫn chưa được đối chiếu tự động, hãy kiểm tra lại trong văn bản</Badge>}
-                  {d.analysis.output.insufficientEvidence && <Badge tone="warn">Không đủ căn cứ cho một số ý — đã lược bỏ {d.analysis.droppedClaims} ý không kiểm chứng được</Badge>}
-                  <ul className="list-disc pl-5">
-                    {d.analysis.output.summary.map((s, i) => (
-                      <li key={i}>
-                        {s.text} <span className="text-xs text-muted">— “{s.evidence[0]?.quote}”</span>
-                      </li>
-                    ))}
-                  </ul>
-                  <div className="text-xs text-muted">Mức liên quan: {d.analysis.output.relevance.level} · {d.analysis.output.relevance.reason}</div>
-                  <div className="text-xs text-muted">Model {d.analysis.model} · {formatVnDateTime(d.analysis.createdAt)}</div>
-                </div>
-              ) : (
-                <AnalyzeNow itemId={it.id} />
-              )}
-            </section>
 
             <section className="mt-4" aria-labelledby="sec-meta">
               <h3 id="sec-meta" className="mb-1 text-sm font-semibold">Thời điểm</h3>
@@ -260,7 +260,7 @@ function PdfAi({ itemId, hasPdf }: { itemId: string; hasPdf: boolean }) {
 interface AnalyzeReport { analyzed: string[]; cached: string[]; failed: { itemId: string; reason: string }[]; stoppedReason: string | null }
 
 /** Runs AI on this one item now (instead of waiting for the background queue) and says why if it can't. */
-function AnalyzeNow({ itemId }: { itemId: string }) {
+function AnalyzeNow({ itemId, upgrade }: { itemId: string; upgrade?: boolean }) {
   const qc = useQueryClient();
   const run = useMutation({
     mutationFn: () => post<AnalyzeReport>("/api/ai/analyze", { itemIds: [itemId] }),
@@ -272,10 +272,10 @@ function AnalyzeNow({ itemId }: { itemId: string }) {
   const problem = run.error ? (run.error as Error).message : r && !r.analyzed.length && !r.cached.length ? (r.failed[0]?.reason ?? r.stoppedReason ?? "AI không trả kết quả") : null;
   return (
     <div className="grid gap-2 text-sm">
-      <p className="text-muted">Chưa được phân tích. Tin mới được AI phân tích dần ở chế độ nền (vài tin mỗi 15 phút).</p>
+      {!upgrade && <p className="text-muted">Chưa được phân tích. Tin mới được AI phân tích dần ở chế độ nền (vài tin mỗi 15 phút).</p>}
       <div>
         <Button onClick={() => run.mutate()} disabled={run.isPending}>
-          <Sparkles size={16} aria-hidden /> {run.isPending ? "Đang phân tích…" : "Phân tích ngay"}
+          <Sparkles size={16} aria-hidden /> {run.isPending ? "Đang phân tích… (10–30 giây)" : upgrade ? "Phân tích lại theo mẫu At a Glance" : "Phân tích ngay"}
         </Button>
       </div>
       {problem && <p className="text-bad">Không phân tích được: {problem}</p>}

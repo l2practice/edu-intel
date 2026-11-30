@@ -80,3 +80,24 @@ export function normalizeForQuote(s: string): string {
     .trim()
     .toLowerCase();
 }
+
+/**
+ * Main text of a news/notice page for AI analysis: the <p> paragraphs that look like prose
+ * (≥ 40 chars), in page order, deduplicated and capped. Navigation, menus and footers rarely use
+ * long <p> blocks, so this is a cheap, dependency-free "readability" pass (regex only, bounded).
+ */
+export function articleParagraphs(html: string, maxChars = 10_000): string {
+  const body = html.length > 600_000 ? html.slice(0, 600_000) : html;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  let total = 0;
+  for (const m of body.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)) {
+    const t = htmlToText(m[1]!).replace(/\s+/g, " ").trim();
+    if (t.length < 40 || seen.has(t)) continue;
+    seen.add(t);
+    out.push(t);
+    total += t.length + 1;
+    if (total >= maxChars) break;
+  }
+  return out.join("\n").slice(0, maxChars);
+}

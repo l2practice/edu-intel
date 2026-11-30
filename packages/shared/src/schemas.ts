@@ -159,6 +159,19 @@ export const Item = z.object({
     .nullable(),
   version: z.number().int().min(1),
   analysisId: z.string().nullable(),
+  /** Short copy of the AI "At a Glance" (TL;DR / DO / WHEN) for list views. */
+  aiBrief: z
+    .object({
+      tldr: z.string(),
+      docType: z.string(),
+      status: z.string(),
+      do: z.string().nullable(),
+      when: z.string().nullable(),
+      topRole: z.string().nullable(),
+      topLevel: z.number().nullable(),
+    })
+    .nullable()
+    .optional(),
 });
 export type Item = z.infer<typeof Item>;
 
