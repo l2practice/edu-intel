@@ -1,4 +1,4 @@
-import { formatVnDateTime, relativeVi, type Source, type SourceCheck, type SourceState, SYNC_STATE_LABEL, type SyncStatus } from "@eduintel/shared";
+import { formatVnDateTime, geminiRelayScript, relativeVi, type Source, type SourceCheck, type SourceState, SYNC_STATE_LABEL, type SyncStatus } from "@eduintel/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { PlayCircle, Save } from "lucide-react";
 import { useState } from "react";
@@ -174,6 +174,7 @@ interface Usage {
   enabled: boolean;
   keySource: "worker_secret" | "stored" | null;
   keyLast4: string | null;
+  relay?: boolean;
   canStoreKey: boolean;
   storageNote: string;
   policy: { maxCallsPerDay: number; maxInputTokensPerDay: number; stopAtFraction: number; resetTimeZone: string };
@@ -199,6 +200,7 @@ export function AiQuotaPage() {
       {q.isLoading ? <Skeleton /> : q.isError ? <ErrorState error={q.error} /> : u && (
         <div className="grid gap-4 lg:grid-cols-2">
           <AiSettingsCard u={u} onSaved={() => q.refetch()} models={models} />
+          <RelayCard u={u} onSaved={() => q.refetch()} />
           <Card>
             <h2 className="mb-2 font-semibold text-navy">Sử dụng ước tính hôm nay</h2>
             <div className="grid gap-3 text-sm">
@@ -274,6 +276,60 @@ function AiSettingsCard({ u, onSaved, models }: { u: Usage; onSaved: () => void;
         <li>Lấy khoá tại aistudio.google.com → Get API key, nên dùng dự án <b>không bật thanh toán</b> để không thể phát sinh phí.</li>
         <li>Chu kỳ hạn mức: {formatVnDateTime(u.window.start)} → {formatVnDateTime(u.window.end)} (giả định đặt lại theo giờ {u.policy.resetTimeZone}).</li>
       </ul>
+    </Card>
+  );
+}
+
+/** Route Gemini calls through the owner's Google Apps Script when Cloudflare's location is refused. */
+function RelayCard({ u, onSaved }: { u: Usage; onSaved: () => void }) {
+  const [script, setScript] = useState<string | null>(null);
+  const [url, setUrl] = useState("");
+  const [copied, setCopied] = useState(false);
+  const save = useMutation({
+    mutationFn: (b: { relayUrl?: string | null; relaySecret?: string }) => api<{ configured: boolean }>("PUT", "/api/ai/settings", b),
+    onSuccess: () => onSaved(),
+  });
+  const makeScript = async () => {
+    const bytes = crypto.getRandomValues(new Uint8Array(24));
+    const secret = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    await save.mutateAsync({ relaySecret: secret });
+    setScript(geminiRelayScript(secret));
+    setCopied(false);
+  };
+  const inp = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm md:h-9";
+  return (
+    <Card>
+      <h2 className="mb-1 font-semibold text-navy">Đường truyền qua Google Apps Script</h2>
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+        {u.relay ? <Badge tone="ok">Đang bật — Gemini được gọi qua Apps Script</Badge> : <Badge>Chưa bật — Worker gọi Gemini trực tiếp</Badge>}
+      </div>
+      <p className="text-sm text-muted">Bật khi AI báo <i>“User location is not supported”</i>: máy chủ Cloudflare gần Việt Nam (thường ở Hồng Kông) bị Gemini chặn. Apps Script chạy trên máy chủ Google nên không bị chặn. Miễn phí; script chỉ chuyển tiếp yêu cầu Gemini có mật khẩu, không lưu gì.</p>
+      <ol className="mt-3 grid list-decimal gap-2 pl-5 text-sm">
+        <li>
+          <Button onClick={() => void makeScript()} disabled={save.isPending}>Tạo mã Apps Script</Button>
+          {script && (
+            <div className="mt-2 grid gap-1">
+              <textarea readOnly value={script} className="h-40 w-full rounded-lg border border-line bg-bg p-2 font-mono text-[11px]" onFocus={(e) => e.currentTarget.select()} />
+              <div className="flex items-center gap-2">
+                <Button onClick={() => void navigator.clipboard?.writeText(script).then(() => setCopied(true))}>{copied ? "Đã copy" : "Copy mã"}</Button>
+                <span className="text-xs text-muted">Mật khẩu chỉ hiện một lần. Bấm lại “Tạo mã” sẽ đổi mật khẩu (phải dán và Deploy lại).</span>
+              </div>
+            </div>
+          )}
+        </li>
+        <li>Mở <a className="text-brand hover:underline" href="https://script.google.com/home/projects/create" target="_blank" rel="noopener noreferrer">script.google.com → Dự án mới</a>, xoá mã có sẵn, dán mã vừa copy, bấm 💾 Lưu.</li>
+        <li><b>Deploy → New deployment</b> → bánh răng chọn <b>Web app</b> → Execute as: <b>Me</b> · Who has access: <b>Anyone</b> → Deploy → cấp quyền (Advanced → Go to … → Allow).</li>
+        <li>
+          Copy <b>Web app URL</b> (dạng https://script.google.com/macros/s/…/exec) và dán vào đây:
+          <form className="mt-1 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); save.mutate({ relayUrl: url }, { onSuccess: () => setUrl("") }); }}>
+            <input value={url} onChange={(e) => setUrl(e.target.value.trim())} placeholder="https://script.google.com/macros/s/…/exec" className={cx(inp, "min-w-0 flex-1")} spellCheck={false} />
+            <Button type="submit" variant="primary" disabled={!url || save.isPending}>Lưu link</Button>
+          </form>
+        </li>
+        <li>Bấm <b>“Kiểm tra khoá & model”</b> ở khung trên. Thấy “Khoá hợp lệ” là xong.</li>
+      </ol>
+      {u.relay && <Button variant="ghost" className="mt-2" onClick={() => window.confirm("Tắt đường truyền Apps Script?") && save.mutate({ relayUrl: null })}>Tắt đường truyền</Button>}
+      {save.isError && <p className="mt-2 text-sm text-bad">{save.error instanceof ApiError ? save.error.message : "Lỗi"}</p>}
     </Card>
   );
 }

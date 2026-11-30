@@ -46,7 +46,7 @@ import { hmacSign, hmacVerify } from "./crypto";
 import { buildDigest } from "./digest";
 import * as drive from "./drive";
 import type { Env } from "./env";
-import { analyzeItems, analyzePdf, extractDocument, geminiError, quotaPolicy, resolveAi, saveAiSettings, sourceDocFor, validateModel } from "./gemini";
+import { analyzeItems, analyzePdf, extractDocument, geminiCall, geminiError, resolveRelay, quotaPolicy, resolveAi, saveAiSettings, sourceDocFor, validateModel } from "./gemini";
 import { isLocalFile, isLocalSession, localDelete, localGet, localPut, localStart } from "./localFiles";
 import { safeFetchPdf } from "./fetcher";
 import { HttpError, json, readJson } from "./http";
@@ -505,6 +505,7 @@ route("GET", "/api/ai/usage", async (c) => {
     enabled: cfg.ok || cfg.enabled,
     keySource: cfg.keySource,
     keyLast4: cfg.keyLast4,
+    relay: !!(await resolveRelay(c.store, c.env)),
     canStoreKey: !!c.env.TOKEN_ENC_KEY || c.env.ENVIRONMENT === "local",
     storageNote: c.env.TOKEN_ENC_KEY ? "Khoá được mã hoá AES-GCM trên Worker; không bao giờ gửi lại trình duyệt." : c.env.ENVIRONMENT === "local" ? "Chế độ cục bộ/DEMO: khoá chỉ nằm trong bộ nhớ, mất khi tải lại trang." : "Worker chưa có TOKEN_ENC_KEY — chưa thể lưu khoá từ giao diện.",
     policy,
@@ -562,9 +563,11 @@ route("GET", "/api/items/:id/file", async (c, p) => {
 
 /** Owner sets the Gemini key/model/enabled from the UI. The key is write-only. */
 route("PUT", "/api/ai/settings", async (c) => {
-  const b = z.object({ apiKey: z.string().max(200).nullable().optional(), model: z.string().max(80).optional(), enabled: z.boolean().optional() }).parse(await readJson(c.req));
+  const b = z
+    .object({ apiKey: z.string().max(200).nullable().optional(), model: z.string().max(80).optional(), enabled: z.boolean().optional(), relayUrl: z.string().max(300).nullable().optional(), relaySecret: z.string().max(100).optional() })
+    .parse(await readJson(c.req));
   await saveAiSettings(c.store, c.env, b, c.now);
-  await c.store.commit([audit("owner", "ai_settings_update", null, Object.keys(b).map((k) => (k === "apiKey" ? (b.apiKey === null ? "apiKey:removed" : "apiKey:set") : k)).join(","), c.now)]);
+  await c.store.commit([audit("owner", "ai_settings_update", null, Object.keys(b).map((k) => (k === "apiKey" ? (b.apiKey === null ? "apiKey:removed" : "apiKey:set") : k === "relaySecret" ? "relaySecret:set" : k)).join(","), c.now)]);
   const cfg = await resolveAi(c.store, c.env);
   return json({ configured: cfg.ok, reason: cfg.ok ? null : cfg.reason, keyLast4: cfg.keyLast4, keySource: cfg.keySource, model: cfg.model });
 });
@@ -593,11 +596,7 @@ route("POST", "/api/assistant", async (c) => {
   if (!d.ok) return json({ mode: "retrieval_only", reason: `Đã dừng để giữ hạn mức (${d.reason})`, retrieved, answer: null });
   const next: UsageCounter = { ...(counter ?? emptyCounter(policy, c.now)), calls: (counter?.calls ?? 0) + 1, estInputTokens: (counter?.estInputTokens ?? 0) + est };
   await c.store.commit([{ type: "set", col: COL.usage, id: next.id, data: next as unknown as Record<string, unknown> }]);
-  const r = await (c.fetchImpl ?? fetch)(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cfg.model)}:generateContent`, {
-    method: "POST",
-    headers: { "x-goog-api-key": cfg.key, "Content-Type": "application/json" },
-    body: JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] }, contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", responseSchema: assistantResponseSchema(), temperature: 0.2, maxOutputTokens: 8192 } }),
-  });
+  const r = await geminiCall(cfg, c.fetchImpl ?? fetch, `models/${encodeURIComponent(cfg.model)}:generateContent`, JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] }, contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", responseSchema: assistantResponseSchema(), temperature: 0.2, maxOutputTokens: 8192 } }));
   if (!r.ok) return json({ mode: "retrieval_only", reason: r.status === 429 ? "Gemini đang giới hạn tốc độ (429)" : await geminiError(r), retrieved, answer: null });
   const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
   const parsed = AssistantOutput.safeParse(parseModelJson(j.candidates?.[0]?.content?.parts?.filter((p) => !(p as { thought?: boolean }).thought).map((p) => p.text ?? "").join("") ?? ""));
