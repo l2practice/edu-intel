@@ -31,9 +31,25 @@ export function json(data: unknown, status = 200, extra: Record<string, string> 
 
 export function errorResponse(e: unknown): Response {
   if (e instanceof HttpError) return json({ error: e.code, message: e.message }, e.status);
-  // Never echo internal errors (could contain URLs with tokens); log a generic line only.
+  // Known setup failures get a fixed, actionable message (never the raw text, which could carry URLs).
+  const msg = e instanceof Error ? e.message : "";
+  const known = classifySetupError(msg);
+  if (known) {
+    console.error("setup", known.code);
+    return json({ error: known.code, message: known.message }, 503);
+  }
   console.error("unhandled", e instanceof Error ? e.name : typeof e);
   return json({ error: "internal", message: "Lỗi máy chủ" }, 500);
+}
+
+export function classifySetupError(msg: string): { code: string; message: string } | null {
+  if (/^firestore 400:/.test(msg) && /index/i.test(msg))
+    return { code: "firestore_index_missing", message: "Firestore chưa có chỉ mục (index). Chạy: npx firebase-tools deploy --only firestore --project <dự án>, đợi vài phút rồi thử lại." };
+  if (/^firestore HTTP 403/.test(msg)) return { code: "firestore_forbidden", message: "Service account không có quyền Firestore (cần vai trò Cloud Datastore User)." };
+  if (/^firestore HTTP 404/.test(msg)) return { code: "firestore_missing", message: "Chưa tạo cơ sở dữ liệu Firestore (Firebase console → Firestore Database → Create database)." };
+  if (/service account token exchange failed|invalid service account json|GCP_SERVICE_ACCOUNT_JSON/.test(msg))
+    return { code: "service_account_invalid", message: "Khoá service account (GCP_SERVICE_ACCOUNT_JSON) sai hoặc chưa đặt." };
+  return null;
 }
 
 export async function readJson<T>(req: Request, maxBytes = 64 * 1024): Promise<T> {
