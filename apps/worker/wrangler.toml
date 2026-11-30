@@ -9,7 +9,7 @@ compatibility_flags = ["nodejs_compat"]
 # inside the free plan's per-invocation CPU limit) → up to 96 source checks/day, enough for the
 # registry's cadences. Vietnam time = UTC+7; scheduling is cadence-based, not wall-clock based.
 [triggers]
-crons = ["*/15 * * * *"]
+crons = ["*/10 * * * *"]
 
 [vars]
 ENVIRONMENT = "production"

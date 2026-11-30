@@ -272,7 +272,7 @@ function AnalyzeNow({ itemId, upgrade }: { itemId: string; upgrade?: boolean }) 
   const problem = run.error ? (run.error as Error).message : r && !r.analyzed.length && !r.cached.length ? (r.failed[0]?.reason ?? r.stoppedReason ?? "AI không trả kết quả") : null;
   return (
     <div className="grid gap-2 text-sm">
-      {!upgrade && <p className="text-muted">Chưa được phân tích. Tin mới được AI phân tích dần ở chế độ nền (vài tin mỗi 15 phút).</p>}
+      {!upgrade && <p className="text-muted">Chưa được phân tích. Tin mới được AI phân tích dần ở chế độ nền (vài tin mỗi 10 phút).</p>}
       <div>
         <Button onClick={() => run.mutate()} disabled={run.isPending}>
           <Sparkles size={16} aria-hidden /> {run.isPending ? "Đang phân tích… (10–30 giây)" : upgrade ? "Phân tích lại theo mẫu At a Glance" : "Phân tích ngay"}

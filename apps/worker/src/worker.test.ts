@@ -605,3 +605,18 @@ describe("setup error classification", () => {
     expect(classifySetupError("something else")).toBeNull();
   });
 });
+
+describe("Gemini error messages", () => {
+  it("explains an invalid key using Google's own reason and masks key-shaped text", async () => {
+    const { geminiError } = await import("./gemini");
+    const body = JSON.stringify({ error: { code: 400, message: "API key not valid. Please pass a valid API key. AIzaSyFAKEFAKEFAKEFAKEFAKE123", status: "INVALID_ARGUMENT", details: [{ reason: "API_KEY_INVALID" }] } });
+    const m = await geminiError(new Response(body, { status: 400 }));
+    expect(m).toContain("API key không hợp lệ");
+    expect(m).not.toContain("AIzaSyFAKE");
+  });
+  it("explains an unknown model", async () => {
+    const { geminiError } = await import("./gemini");
+    const m = await geminiError(new Response(JSON.stringify({ error: { message: "models/foo is not found for API version v1beta", status: "NOT_FOUND" } }), { status: 404 }));
+    expect(m).toContain("Model không tồn tại");
+  });
+});

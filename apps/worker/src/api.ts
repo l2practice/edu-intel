@@ -46,7 +46,7 @@ import { hmacSign, hmacVerify } from "./crypto";
 import { buildDigest } from "./digest";
 import * as drive from "./drive";
 import type { Env } from "./env";
-import { analyzeItems, analyzePdf, extractDocument, quotaPolicy, resolveAi, saveAiSettings, sourceDocFor, validateModel } from "./gemini";
+import { analyzeItems, analyzePdf, extractDocument, geminiError, quotaPolicy, resolveAi, saveAiSettings, sourceDocFor, validateModel } from "./gemini";
 import { isLocalFile, isLocalSession, localDelete, localGet, localPut, localStart } from "./localFiles";
 import { safeFetchPdf } from "./fetcher";
 import { HttpError, json, readJson } from "./http";
@@ -598,7 +598,7 @@ route("POST", "/api/assistant", async (c) => {
     headers: { "x-goog-api-key": cfg.key, "Content-Type": "application/json" },
     body: JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] }, contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", responseSchema: assistantResponseSchema(), temperature: 0.2, maxOutputTokens: 8192 } }),
   });
-  if (!r.ok) return json({ mode: "retrieval_only", reason: r.status === 429 ? "Gemini đang giới hạn tốc độ (429)" : `Gemini lỗi HTTP ${r.status}`, retrieved, answer: null });
+  if (!r.ok) return json({ mode: "retrieval_only", reason: r.status === 429 ? "Gemini đang giới hạn tốc độ (429)" : await geminiError(r), retrieved, answer: null });
   const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
   const parsed = AssistantOutput.safeParse(parseModelJson(j.candidates?.[0]?.content?.parts?.filter((p) => !(p as { thought?: boolean }).thought).map((p) => p.text ?? "").join("") ?? ""));
   if (!parsed.success) return json({ mode: "retrieval_only", reason: "Kết quả AI sai định dạng", retrieved, answer: null });

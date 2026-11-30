@@ -10,7 +10,7 @@ Browser (React PWA, Cloudflare Pages)            ──►  Worker API (Cloudfla
   • never talks to Firestore/Gemini/Drive directly    • Firestore REST via service account (least privilege)
   • service worker caches app shell only              • Gemini Developer API (server-side key)
                                                       • Google Drive (drive.file, encrypted refresh token)
-                                                      • cron */15 → bounded ingestion, reminders, AI queue
+                                                      • cron */10 → bounded ingestion, reminders, AI queue
 Optional Python collector (GitHub Actions/Mac) ──HMAC──►  /api/collector/ingest (same pipeline)
 ```
 
