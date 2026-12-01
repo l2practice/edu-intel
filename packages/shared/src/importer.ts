@@ -1,11 +1,11 @@
 /**
- * Drive importer via the owner's Google Apps Script.
+ * "Quét link Drive" via the owner's Google Apps Script.
  *
- * Công văn usually arrive as files (or folders) shared with the owner by colleagues; the app's own
- * Drive permission (drive.file) cannot see those. A script running as the owner can: every 30
- * minutes it lists new items in "Shared with me", copies each into the owner's folder, and sends
- * the copy's metadata (and, for files ≤ 8 MB, the content for AI) to the Worker. The Worker
- * classifies, extracts deadlines and proposes tasks, behind the usual privacy gate.
+ * Công văn arrive as Google Drive links (sent over Zalo). Such links are usually restricted to the
+ * people they were shared with, so the Worker cannot open them; a script running as the owner can.
+ * The owner pastes a link in the app → the Worker asks the owner's Apps Script web app to read it →
+ * the script copies each file into the owner's folder and sends it to the Worker, which classifies
+ * it (DNU groups) behind the privacy gate → the script files the copy into a sub-folder per group.
  */
 
 export const DRIVE_FOLDER_ID_RE = /^[A-Za-z0-9_-]{10,100}$/;
@@ -18,6 +18,24 @@ export function driveFolderIdFrom(input: string): string | null {
   return DRIVE_FOLDER_ID_RE.test(id) ? id : null;
 }
 
+/** A Drive/Docs link pasted by the owner → what to scan. */
+export function driveLinkFrom(input: string): { kind: "folder" | "file"; id: string } | null {
+  let u: URL;
+  try {
+    u = new URL(input.trim());
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" || !/^(drive|docs)\.google\.com$/.test(u.hostname)) return null;
+  const folder = /\/folders\/([A-Za-z0-9_-]{10,100})/.exec(u.pathname);
+  if (folder) return { kind: "folder", id: folder[1]! };
+  const file = /\/(?:file|document|spreadsheets|presentation)\/(?:u\/\d+\/)?d\/([A-Za-z0-9_-]{10,100})/.exec(u.pathname) ?? /\/d\/([A-Za-z0-9_-]{10,100})/.exec(u.pathname);
+  if (file) return { kind: "file", id: file[1]! };
+  const id = u.searchParams.get("id");
+  if (id && DRIVE_FOLDER_ID_RE.test(id)) return { kind: u.pathname.includes("folder") ? "folder" : "file", id };
+  return null;
+}
+
 /** Files whose name says MẬT are treated as confidential (never sent to AI). */
 export const CONFIDENTIAL_NAME_RE = /(^|[^\p{L}])(TUYỆT\s+MẬT|TỐI\s+MẬT|MẬT)([^\p{L}]|$)/u;
 
@@ -25,21 +43,18 @@ export interface ImporterScriptOptions {
   apiBase: string;
   secret: string;
   destFolderId: string;
-  domains: string[];
 }
 
 const q = (s: string) => `'${s.replace(/[^A-Za-z0-9_.:/@-]/g, "")}'`;
 
 export function driveImporterScript(o: ImporterScriptOptions): string {
-  return `// EduIntel — tự động nhập công văn được chia sẻ trên Google Drive (Google Apps Script).
-// 1) Dán mã, bấm Lưu. 2) Chọn hàm "setup" ở thanh trên, bấm Run (Chạy), cấp quyền.
-// Sau đó script tự chạy mỗi 30 phút. Không cần Deploy.
+  return `// EduIntel — quét link Google Drive (công văn nhận qua Zalo) và lưu vào thư mục của bạn.
+// Deploy → New deployment → Web app → Execute as: Me · Who has access: Anyone → dán Web app URL vào EduIntel.
+// Chỉ làm việc khi yêu cầu mang đúng mật khẩu dưới đây.
 const API = ${q(o.apiBase.replace(/\/$/, ""))};
 const SECRET = ${q(o.secret)};
 const DEST_FOLDER_ID = ${q(o.destFolderId)};
-// Chỉ nhận tệp do người có email thuộc các tên miền này chia sẻ. Để [] để nhận từ mọi người.
-const ONLY_FROM_DOMAINS = [${o.domains.map(q).join(", ")}];
-const LOOKBACK_DAYS = 14;              // lần đầu: lấy công văn được chia sẻ trong 14 ngày gần đây
+const MAX_FILES = 25;                  // mỗi lần quét
 const MAX_AI_BYTES = 8 * 1024 * 1024;  // tệp lớn hơn vẫn được chép, nhưng không gửi nội dung cho AI
 const TYPES = {
   'application/pdf': 1,
@@ -49,52 +64,56 @@ const TYPES = {
   'application/vnd.google-apps.document': 'pdf', // Google Docs → xuất PDF
 };
 
+// Chạy hàm này một lần trong trình soạn thảo để cấp quyền Drive.
 function setup() {
-  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'importShared') ScriptApp.deleteTrigger(t); });
-  ScriptApp.newTrigger('importShared').timeBased().everyMinutes(30).create();
-  DriveApp.getFolderById(DEST_FOLDER_ID); // kiểm tra quyền vào thư mục đích
-  importShared();
+  ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); }); // bỏ lịch quét cũ (nếu có)
+  console.log('Thư mục đích: ' + DriveApp.getFolderById(DEST_FOLDER_ID).getName() + ' — sẵn sàng.');
 }
 
-function importShared() {
-  const props = PropertiesService.getScriptProperties();
-  const since = props.getProperty('SINCE') || new Date(Date.now() - LOOKBACK_DAYS * 864e5).toISOString();
-  const started = new Date().toISOString();
+function doGet() { return out_({ ok: true, message: 'EduIntel: trình quét Drive đang chạy.' }); }
+
+function doPost(e) {
+  let req;
+  try { req = JSON.parse(e.postData.contents); } catch (err) { return out_({ ok: false, message: 'bad json' }); }
+  if (!req || req.secret !== SECRET) return out_({ ok: false, message: 'secret mismatch' });
+  if (req.action === 'resend') return out_(resend_(req.items || []));
+  if (req.action === 'sheet') return out_(sheet_(req.columns || [], req.rows || []));
+  if (req.action !== 'scan' || !/^[A-Za-z0-9_-]{10,100}$/.test(String(req.id))) return out_({ ok: false, message: 'bad request' });
+  return out_(scan_(req.kind === 'folder' ? 'folder' : 'file', String(req.id)));
+}
+
+function scan_(kind, id) {
+  const files = [], result = { ok: true, title: '', found: 0, imported: [], duplicates: 0, skipped: [], errors: [] };
+  try {
+    if (kind === 'folder') {
+      const fo = DriveApp.getFolderById(id);
+      result.title = fo.getName();
+      collect_(fo, files, 0);
+    } else {
+      const f = DriveApp.getFileById(id);
+      result.title = f.getName();
+      files.push(f);
+    }
+  } catch (err) {
+    return { ok: false, message: 'Không mở được link bằng tài khoản Google của bạn (chưa được chia sẻ, hoặc link sai): ' + err };
+  }
+  result.found = files.length;
+  const usable = files.filter(function (f) { if (TYPES[f.getMimeType()]) return true; result.skipped.push(f.getName()); return false; }).slice(0, MAX_FILES);
+  const known = usable.length ? api_('/api/import/check', { sourceFileIds: usable.map(function (f) { return f.getId(); }) }).known : [];
   const dest = DriveApp.getFolderById(DEST_FOLDER_ID);
-  const after = " and modifiedDate > '" + since.slice(0, 19) + "'";
-  const found = [];
-  collect_(DriveApp.searchFiles('sharedWithMe = true and trashed = false' + after), found);
-  // Tệp nằm trong các thư mục được chia sẻ cho bạn.
-  const folders = DriveApp.searchFolders('sharedWithMe = true and trashed = false');
-  while (folders.hasNext() && found.length < 60) {
-    const fo = folders.next();
-    if (allowed_(fo)) collect_(fo.searchFiles('trashed = false' + after), found);
-  }
-  const known = found.length ? api_('/api/import/check', { sourceFileIds: found.map(function (f) { return f.getId(); }) }).known : [];
-  let n = 0, complete = true;
-  for (let i = 0; i < found.length; i++) {
-    const f = found[i];
-    if (known.indexOf(f.getId()) >= 0) continue;
-    if (n >= 15) { complete = false; break; } // giới hạn mỗi lượt để không quá 6 phút
-    try { importOne_(f, dest); n++; } catch (e) { complete = false; console.error(f.getName() + ': ' + e); }
-  }
-  resendPending_();
-  if (complete) props.setProperty('SINCE', started);
-  console.log('EduIntel: đã nhập ' + n + ' tệp mới');
+  usable.forEach(function (f) {
+    if (known.indexOf(f.getId()) >= 0) { result.duplicates++; return; }
+    try { const x = importOne_(f, dest); if (x.duplicate) result.duplicates++; else result.imported.push(x); } catch (err) { result.errors.push(f.getName() + ': ' + err); }
+  });
+  return result;
 }
 
-function allowed_(f) {
-  if (!ONLY_FROM_DOMAINS.length) return true;
-  let email = '';
-  try { const o = f.getOwner(); email = o ? o.getEmail().toLowerCase() : ''; } catch (e) {}
-  return ONLY_FROM_DOMAINS.some(function (d) { return email.endsWith('@' + d.toLowerCase()); });
-}
-
-function collect_(it, out) {
-  while (it.hasNext() && out.length < 60) {
-    const f = it.next();
-    if (TYPES[f.getMimeType()] && allowed_(f)) out.push(f);
-  }
+function collect_(folder, out, depth) {
+  const it = folder.getFiles();
+  while (it.hasNext() && out.length < 60) out.push(it.next());
+  if (depth >= 2) return;
+  const sub = folder.getFolders();
+  while (sub.hasNext() && out.length < 60) collect_(sub.next(), out, depth + 1);
 }
 
 function importOne_(f, dest) {
@@ -104,24 +123,70 @@ function importOne_(f, dest) {
   let sharedBy = '';
   try { const o = f.getOwner(); sharedBy = o ? o.getEmail() : ''; } catch (e) {}
   const copy = dest.createFile(blob).setName(name);
-  copy.setDescription('EduIntel · nhập từ ' + sharedBy + ' · ' + f.getUrl());
+  copy.setDescription('EduIntel · từ ' + f.getUrl() + (sharedBy ? ' · ' + sharedBy : ''));
   const bytes = blob.getBytes();
-  api_('/api/import/file', {
+  const r = api_('/api/import/file', {
     sourceFileId: f.getId(), driveFileId: copy.getId(), driveUrl: copy.getUrl(), fileName: name, mimeType: mime,
     sizeBytes: bytes.length, sha256: hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes)),
     sharedBy: sharedBy, contentB64: bytes.length <= MAX_AI_BYTES ? Utilities.base64Encode(bytes) : null,
   });
+  if (r.duplicate) copy.setTrashed(true); // cùng nội dung đã có trong EduIntel
+  else if (r.group) copy.moveTo(subfolder_(dest, r.group)); // xếp bản sao vào thư mục con theo nhóm
+  return { name: name, group: r.group || null, topic: r.topic || null, duplicate: !!r.duplicate, ai: r.ai ? r.ai.message : '' };
+}
+
+function subfolder_(dest, name) {
+  const it = dest.getFoldersByName(name);
+  return it.hasNext() ? it.next() : dest.createFolder(name);
+}
+
+// Sổ công văn: một Google Sheet trong thư mục của bạn, mỗi công văn một dòng (không ghi trùng Loại + Số).
+const SHEET_NAME = 'EduIntel – Sổ công văn';
+function sheet_(columns, rows) {
+  const dest = DriveApp.getFolderById(DEST_FOLDER_ID);
+  const found = dest.getFilesByName(SHEET_NAME);
+  let ss;
+  if (found.hasNext()) ss = SpreadsheetApp.openById(found.next().getId());
+  else {
+    ss = SpreadsheetApp.create(SHEET_NAME);
+    DriveApp.getFileById(ss.getId()).moveTo(dest);
+    const sh0 = ss.getSheets()[0];
+    sh0.setName('Sổ công văn');
+    sh0.getRange(1, 1, 1, columns.length).setValues([columns]).setFontWeight('bold').setBackground('#e8eefc');
+    sh0.setFrozenRows(1);
+  }
+  const sh = ss.getSheets()[0];
+  const last = sh.getLastRow();
+  const keys = {};
+  if (last > 1) sh.getRange(2, 2, last - 1, 2).getValues().forEach(function (r) { keys[String(r[0]) + '|' + String(r[1])] = 1; });
+  let added = 0, skipped = 0;
+  rows.forEach(function (r) {
+    const key = String(r[1]) + '|' + String(r[2]);
+    if (r[2] && keys[key]) { skipped++; return; }
+    keys[key] = 1;
+    const safe = r.map(function (v, i) {
+      if (v && typeof v === 'object' && v.url) return '=HYPERLINK("' + String(v.url).replace(/"/g, '') + '","' + String(v.label || 'Mở').replace(/"/g, '') + '")';
+      const s = v == null ? '' : String(v);
+      return /^[=+@-]/.test(s) ? "'" + s : s; // chặn công thức lạ trong dữ liệu
+    });
+    sh.appendRow(safe);
+    added++;
+  });
+  if (!sh.getFilter() && sh.getLastRow() > 1) sh.getRange(1, 1, sh.getLastRow(), columns.length).createFilter();
+  sh.autoResizeColumns(1, 3);
+  return { ok: true, sheetUrl: ss.getUrl(), added: added, skipped: skipped };
 }
 
 // Tệp bạn bấm "AI trích xuất" sau khi đã nhập: gửi lại nội dung từ bản sao trong thư mục của bạn.
-function resendPending_() {
-  const pend = api_('/api/import/pending', {}).items || [];
-  pend.forEach(function (p) {
+function resend_(items) {
+  let n = 0;
+  items.forEach(function (p) {
     try {
       const bytes = DriveApp.getFileById(p.driveFileId).getBlob().getBytes();
-      if (bytes.length <= MAX_AI_BYTES) api_('/api/import/content', { id: p.id, contentB64: Utilities.base64Encode(bytes) });
+      if (bytes.length <= MAX_AI_BYTES) { api_('/api/import/content', { id: p.id, contentB64: Utilities.base64Encode(bytes) }); n++; }
     } catch (e) { console.error(p.id + ': ' + e); }
   });
+  return { ok: true, resent: n };
 }
 
 function api_(path, body) {
@@ -133,5 +198,7 @@ function api_(path, body) {
 function hex_(bytes) {
   return bytes.map(function (b) { return ('0' + ((b + 256) % 256).toString(16)).slice(-2); }).join('');
 }
+
+function out_(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 `;
 }

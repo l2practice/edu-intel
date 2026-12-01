@@ -699,7 +699,7 @@ describe("Drive importer (owner's Apps Script)", () => {
     const store = new MemoryStore();
     await setup(store);
     const s = (await (await call(store, e, "GET", "/api/import/settings")).json()) as { destFolderId: string; configured: boolean };
-    expect(s).toMatchObject({ destFolderId: "1F_HOR9JaRlEi5zOa95aJJxHL3QFN81iK", configured: true });
+    expect(s).toMatchObject({ destFolderId: "1F_HOR9JaRlEi5zOa95aJJxHL3QFN81iK", configured: false }); // no web-app URL yet
     const { f, calls } = gemini();
     const r = (await (await call(store, e, "POST", "/api/import/file", file(), f, bearer())).json()) as { ok: boolean; id: string; ai: { ok: boolean } };
     expect(r.ok).toBe(true);
@@ -726,21 +726,70 @@ describe("Drive importer (owner's Apps Script)", () => {
     expect(calls.length).toBe(0);
   });
 
-  it("without the import authorisation, AI waits; asking for it queues a resend that the script fulfils", async () => {
+  it("scan: the owner pastes a Drive link; the Worker asks the owner's Apps Script, which imports the files", async () => {
+    const store = new MemoryStore();
+    await setup(store);
+    const SCRIPT = "https://script.google.com/macros/s/AKfycbxSCANSCANSCANSCANSCAN12345/exec";
+    await expect(call(store, e, "POST", "/api/import/scan", { url: "https://drive.google.com/drive/u/0/folders/1cn4xQXSpz9EdyOLMsklBMyQUS0tjLx_L" })).rejects.toMatchObject({ code: "importer_not_configured" });
+    await expect(call(store, e, "PUT", "/api/import/settings", { scriptUrl: "https://evil.example/exec" })).rejects.toMatchObject({ code: "bad_script_url" });
+    await call(store, e, "PUT", "/api/import/settings", { scriptUrl: SCRIPT });
+    const seen: unknown[] = [];
+    const { f } = mockFetch({ [SCRIPT]: async (req) => { seen.push(await req.json()); return new Response(JSON.stringify({ ok: true, title: "CV tháng 12", found: 2, imported: [{ name: "a.pdf", group: "Đào tạo và Giảng dạy" }], duplicates: 1 })); } });
+    const r = (await (await call(store, e, "POST", "/api/import/scan", { url: "https://drive.google.com/drive/u/0/folders/1cn4xQXSpz9EdyOLMsklBMyQUS0tjLx_L" }, f)).json()) as { found: number };
+    expect(r.found).toBe(2);
+    expect(seen).toEqual([{ action: "scan", kind: "folder", id: "1cn4xQXSpz9EdyOLMsklBMyQUS0tjLx_L", secret: SECRET }]);
+    await expect(call(store, e, "POST", "/api/import/scan", { url: "https://example.com/x" }, f)).rejects.toMatchObject({ code: "bad_link" });
+  });
+
+  it("message: pasting the Khoa's Zalo message scans the link and writes one Sheet row per document", async () => {
+    const store = new MemoryStore();
+    await setup(store);
+    const SCRIPT = "https://script.google.com/macros/s/AKfycbxMESSAGEMESSAGEMESSAGE12345/exec";
+    await call(store, e, "PUT", "/api/import/settings", { scriptUrl: SCRIPT });
+    const { f: gem } = gemini();
+    // The scan imports one file of the folder (its name carries number 2319).
+    await call(store, e, "POST", "/api/import/file", file({ fileName: "CV 2319 trien khai danh gia.pdf" }), gem, bearer());
+    const sheets: { columns: string[]; rows: unknown[][] }[] = [];
+    const { f } = mockFetch({
+      [SCRIPT]: async (req) => {
+        const b = (await req.json()) as { action: string; columns: string[]; rows: unknown[][] };
+        if (b.action === "scan") return new Response(JSON.stringify({ ok: true, title: "VB ĐẾN 01.12.2026", found: 11, imported: [], duplicates: 1 }));
+        sheets.push(b);
+        return new Response(JSON.stringify({ ok: true, sheetUrl: "https://docs.google.com/spreadsheets/d/SHEET123/edit", added: b.rows.length, skipped: 0 }));
+      },
+    });
+    const text = `Kính gửi quý thầy cô:\n1. Quyết định số 2311 V/v ban hành Quy chế đánh giá, xếp loại chất lượng viên chức.\n2. Công văn số 2319 V/v triển khai thực hiện đánh giá, xếp loại viên chức năm 2026.\n3. Công văn số 2269 V/v dời lịch thi kết thúc học phần Học kỳ 1.\nQuý thầy cô xem văn bản tại link: https://drive.google.com/drive/folders/1cn4xQXSpz9EdyOLMsklBMyQUS0tjLx_L?usp=sharing\nVB ĐẾN 01.12.2026 - Google Drive`;
+    const r = (await (await call(store, e, "POST", "/api/import/message", { text }, f)).json()) as { rows: { number: string; group: string; fileUrl: string | null; classifiedBy: string }[]; sheet: { sheetUrl: string } };
+    expect(r.rows.map((x) => x.number)).toEqual(["2311", "2319", "2269"]);
+    expect(r.rows[1]).toMatchObject({ group: "Đào tạo và Giảng dạy", classifiedBy: "file", fileUrl: expect.stringContaining("drive.google.com") }); // from the file's AI reading
+    expect(r.rows[2]).toMatchObject({ group: "Khảo thí và Đảm bảo chất lượng" });
+    expect(sheets[0]!.columns[0]).toBe("Ngày nhận");
+    expect(sheets[0]!.rows[0]!.slice(0, 3)).toEqual(["01/12/2026", "Quyết định", "2311"]);
+    expect(((await (await call(store, e, "GET", "/api/import/settings")).json()) as { sheetUrl: string }).sheetUrl).toContain("SHEET123");
+  });
+
+  it("without the import authorisation AI waits; 'AI trích xuất' asks the script to resend, which runs the AI", async () => {
     const store = new MemoryStore();
     await setup(store, false);
+    const SCRIPT = "https://script.google.com/macros/s/AKfycbxRESENDRESENDRESEND12345/exec";
+    await call(store, e, "PUT", "/api/import/settings", { scriptUrl: SCRIPT });
     const { f, calls } = gemini();
     const r = (await (await call(store, e, "POST", "/api/import/file", file(), f, bearer())).json()) as { id: string; ai: { ok: boolean } };
     expect(r.ai.ok).toBe(false);
     expect(calls.length).toBe(0);
     await call(store, e, "PATCH", `/api/docs/${r.id}`, { cloudAiAuthorized: true });
-    const q = (await (await call(store, e, "POST", `/api/docs/${r.id}/analyze`, {})).json()) as { queued: boolean };
-    expect(q.queued).toBe(true);
-    const pend = (await (await call(store, e, "POST", "/api/import/pending", {}, undefined, bearer())).json()) as { items: { id: string; driveFileId: string }[] };
-    expect(pend.items).toEqual([{ id: r.id, driveFileId: "copyFile123" }]);
-    const done = (await (await call(store, e, "POST", "/api/import/content", { id: r.id, contentB64: PDF_B64 }, f, bearer())).json()) as { ok: boolean };
+    // The "script" resends the copy's content to /api/import/content, as the real one does.
+    const script = mockFetch({
+      [SCRIPT]: async (req) => {
+        const b = (await req.json()) as { action: string; items: { id: string }[] };
+        expect(b.action).toBe("resend");
+        await call(store, e, "POST", "/api/import/content", { id: b.items[0]!.id, contentB64: PDF_B64 }, f, bearer());
+        return new Response(JSON.stringify({ ok: true, resent: 1 }));
+      },
+    });
+    const done = (await (await call(store, e, "POST", `/api/docs/${r.id}/analyze`, {}, script.f)).json()) as { ok: boolean; message: string };
     expect(done.ok).toBe(true);
     expect(calls.length).toBe(1);
-    expect(((await (await call(store, e, "POST", "/api/import/pending", {}, undefined, bearer())).json()) as { items: unknown[] }).items).toEqual([]);
+    expect((await store.get<PrivateDocument>(COL.privateDocs("owner-1"), r.id))!.data).toMatchObject({ aiRequested: false, category: "Đào tạo và Giảng dạy" });
   });
 });

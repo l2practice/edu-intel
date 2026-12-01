@@ -2,6 +2,7 @@
 export const DNU_GROUPS = [
   {
     id: "dao_tao",
+    short: "Đào tạo",
     label: "Đào tạo và Giảng dạy",
     topics: [
       "Thời khóa biểu và phân công giảng dạy",
@@ -14,21 +15,25 @@ export const DNU_GROUPS = [
   },
   {
     id: "khao_thi",
+    short: "Khảo thí & ĐBCL",
     label: "Khảo thí và Đảm bảo chất lượng",
     topics: ["Nộp đề thi và ngân hàng câu hỏi", "Lịch thi và phân công coi thi", "Chấm thi và phúc khảo", "Kiểm định chất lượng, minh chứng, khảo sát"],
   },
   {
     id: "nckh",
+    short: "NCKH & Chuyên môn",
     label: "Nghiên cứu khoa học và Chuyên môn",
     topics: ["Đăng ký đề tài NCKH", "Mời viết bài hội thảo, tạp chí", "Nghiệm thu và quy đổi giờ NCKH", "Tập huấn, bồi dưỡng chuyên môn"],
   },
   {
     id: "to_chuc",
+    short: "Tổ chức – Nhân sự",
     label: "Tổ chức – Hành chính và Nhân sự",
     topics: ["Kê khai khối lượng công tác", "Đánh giá viên chức cuối năm", "Chế độ nhân sự (lương, cử đi học, chức danh)", "Hành chính định kỳ (kê khai tài sản, PCCC, trực lễ, quy chế)"],
   },
   {
     id: "thi_dua",
+    short: "Thi đua – Khen thưởng",
     label: "Thi đua và Khen thưởng",
     topics: [
       "Bình xét danh hiệu thi đua",
@@ -41,6 +46,7 @@ export const DNU_GROUPS = [
   },
   {
     id: "tai_chinh",
+    short: "Tài chính – Phúc lợi",
     label: "Tài chính, Phúc lợi và Công tác Sinh viên – Đoàn thể",
     topics: [
       "Tài chính – kế toán (lương, thù lao, vượt giờ, thuế TNCN)",

@@ -83,3 +83,15 @@ describe("DNU taxonomy in document extraction", () => {
     expect(b).toMatchObject({ topic: null, group: "Thi đua và Khen thưởng" });
   });
 });
+
+describe("Drive links pasted from Zalo", () => {
+  it("recognises folder and file links in their common shapes", async () => {
+    const { driveLinkFrom } = await import("./importer");
+    expect(driveLinkFrom("https://drive.google.com/drive/u/0/folders/1cn4xQXSpz9EdyOLMsklBMyQUS0tjLx_L")).toEqual({ kind: "folder", id: "1cn4xQXSpz9EdyOLMsklBMyQUS0tjLx_L" });
+    expect(driveLinkFrom("https://drive.google.com/drive/folders/1cn4xQXSpz9EdyOLMsklBMyQUS0tjLx_L?usp=sharing")).toEqual({ kind: "folder", id: "1cn4xQXSpz9EdyOLMsklBMyQUS0tjLx_L" });
+    expect(driveLinkFrom("https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrS/view?usp=drive_link")).toEqual({ kind: "file", id: "1AbCdEfGhIjKlMnOpQrS" });
+    expect(driveLinkFrom("https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrS/edit")).toEqual({ kind: "file", id: "1AbCdEfGhIjKlMnOpQrS" });
+    expect(driveLinkFrom("https://drive.google.com/open?id=1AbCdEfGhIjKlMnOpQrS")).toEqual({ kind: "file", id: "1AbCdEfGhIjKlMnOpQrS" });
+    expect(driveLinkFrom("https://evil.example/drive/folders/1cn4xQXSpz9EdyOLMsklBMyQUS0tjLx_L")).toBeNull();
+  });
+});
