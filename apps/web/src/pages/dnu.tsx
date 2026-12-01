@@ -1,4 +1,4 @@
-import { diffDays, DNU_GROUP_LABELS, driveImporterScript, formatDateOnly, formatVnDateTime, type PrivateDocument, relativeVi, type Source, type SourceState, vnDateOf } from "@eduintel/shared";
+import { diffDays, DNU_GROUP_LABELS, DNU_GROUPS, driveImporterScript, formatDateOnly, formatVnDateTime, type PrivateDocument, relativeVi, type Source, type SourceState, vnDateOf } from "@eduintel/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, Eye, Link2, Lock, Sparkles, Upload } from "lucide-react";
 import { PdfViewer } from "../components/PdfViewer";
@@ -22,7 +22,7 @@ interface UploadState { name: string; progress: number; error: string | null; do
 
 export function DnuDocsPage() {
   const qc = useQueryClient();
-  const [sp] = useSearchParams();
+  const [sp, setSp] = useSearchParams();
   const q = useQuery({ queryKey: ["docs"], queryFn: () => get<{ docs: PrivateDocument[]; drive: DriveStatus; asOf: string }>("/api/docs") });
   const connect = useMutation({ mutationFn: () => post<{ url: string }>("/api/drive/connect"), onSuccess: (r) => { window.location.href = r.url; } });
   const [classification, setClassification] = useState<keyof typeof CLASS_LABEL>("internal");
@@ -73,7 +73,10 @@ export function DnuDocsPage() {
     void list.reduce((p, f, i) => p.then(() => uploadOne(f, base + i)), Promise.resolve());
   };
 
-  const [group, setGroup] = useState<string>("all");
+  // Sub-tab per DNU group (?nhom=<id>), linkable and kept on reload.
+  const tab = sp.get("nhom") ?? "all";
+  const group = tab === "all" || tab === "none" ? tab : (DNU_GROUPS.find((g) => g.id === tab)?.label ?? "all");
+  const setTab = (id: string) => setSp((p) => { const n = new URLSearchParams(p); if (id === "all") n.delete("nhom"); else n.set("nhom", id); return n; }, { replace: true });
   const all = q.data?.docs ?? [];
   const docs = all
     .filter((d) => group === "all" || (group === "none" ? !DNU_GROUP_LABELS.includes(d.category ?? "") : d.category === group))
@@ -138,10 +141,14 @@ export function DnuDocsPage() {
               <label className="sr-only" htmlFor="doc-filter">Lọc</label>
               <input id="doc-filter" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Lọc theo tên, đơn vị, số…" className="ml-auto h-10 rounded-lg border border-line bg-card px-3 text-sm" />
             </div>
-            <div className="mb-2 flex flex-wrap gap-1.5" role="group" aria-label="Lọc theo nhóm công văn">
-              {[["all", `Tất cả (${all.length})`], ...DNU_GROUP_LABELS.map((g) => [g, `${g} (${all.filter((d) => d.category === g).length})`]), ["none", "Chưa phân nhóm"]].map(([v, l]) => (
-                <button key={v} type="button" onClick={() => setGroup(v!)} aria-pressed={group === v} className={`min-h-9 rounded-full border px-3 text-xs ${group === v ? "border-brand bg-brand text-white" : "border-line bg-card hover:bg-bg"}`}>{l}</button>
-              ))}
+            <div role="tablist" aria-label="Nhóm công văn" className="mb-3 overflow-x-auto border-b border-line">
+              <div className="flex min-w-max gap-1">
+                {[{ id: "all", label: "Tất cả", n: all.length }, ...DNU_GROUPS.map((g) => ({ id: g.id, label: g.short, n: all.filter((d) => d.category === g.label).length })), { id: "none", label: "Chưa phân nhóm", n: all.filter((d) => !DNU_GROUP_LABELS.includes(d.category ?? "")).length }].map((t) => (
+                  <button key={t.id} type="button" role="tab" aria-selected={tab === t.id || (t.id === "all" && group === "all")} onClick={() => setTab(t.id)} className={`min-h-11 whitespace-nowrap border-b-[3px] px-3 pt-2 text-sm ${tab === t.id || (t.id === "all" && group === "all") ? "border-brand font-bold text-brand" : "border-transparent text-muted hover:text-ink"}`}>
+                    {t.label} <span className="ml-0.5 rounded-full bg-bg px-1.5 text-xs">{t.n}</span>
+                  </button>
+                ))}
+              </div>
             </div>
             {docs.length === 0 ? <EmptyState title="Chưa có tài liệu" icon={<Lock size={24} aria-hidden />}>Tài liệu tải lên chỉ bạn xem được.</EmptyState> : (
               <ul className="grid gap-2">{docs.map((d) => <DocRow key={d.id} d={d} />)}</ul>
@@ -153,71 +160,127 @@ export function DnuDocsPage() {
   );
 }
 
-interface ImporterSettings { configured: boolean; destFolderId: string | null; domains: string[]; aiForImported: boolean; lastSeenAt: string | null; imported: number; apiBase: string; canStore: boolean }
+interface ImporterSettings { configured: boolean; scriptUrl: string | null; sheetUrl: string | null; destFolderId: string | null; aiForImported: boolean; lastSeenAt: string | null; imported: number; apiBase: string; canStore: boolean }
+interface MessageResult {
+  receivedDate: string | null;
+  scans: ScanResult[];
+  rows: { stt: number; kind: string | null; number: string | null; subject: string; group: string | null; topic: string | null; deadline: string | null; fileUrl: string | null; classifiedBy: string | null }[];
+  sheet: { ok?: boolean; sheetUrl?: string; added?: number; skipped?: number; message?: string } | null;
+}
+interface ScanResult { ok: boolean; message?: string; title?: string; found?: number; imported?: { name: string; group: string | null; topic: string | null; ai: string }[]; duplicates?: number; skipped?: string[]; errors?: string[] }
 
-/** Owner's Apps Script copies files shared with them into their folder and sends them here. */
+/** Paste a Drive link received over Zalo → the owner's Apps Script copies, AI classifies by DNU group. */
 function ImporterCard() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["importer"], queryFn: () => get<ImporterSettings>("/api/import/settings"), enabled: mode !== "demo" });
   const s = q.data;
+  const [link, setLink] = useState("");
   const [folder, setFolder] = useState("");
-  const [domains, setDomains] = useState<string | null>(null);
+  const [scriptUrl, setScriptUrl] = useState("");
   const [script, setScript] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [showSetup, setShowSetup] = useState(false);
   const save = useMutation({
-    mutationFn: (b: { secret?: string; destFolder?: string; domains?: string[]; aiForImported?: boolean }) => api<{ ok: boolean; destFolderId: string }>("PUT", "/api/import/settings", b),
+    mutationFn: (b: { secret?: string; destFolder?: string; scriptUrl?: string | null; aiForImported?: boolean }) => api<{ ok: boolean; destFolderId: string }>("PUT", "/api/import/settings", b),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["importer"] }),
   });
-  const domainList = (domains ?? s?.domains.join(", ") ?? "dnpu.edu.vn").split(/[\s,;]+/).map((x) => x.trim().toLowerCase()).filter(Boolean);
+  const scan = useMutation({
+    mutationFn: (text: string) => post<MessageResult>("/api/import/message", { text }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["docs"] }); void qc.invalidateQueries({ queryKey: ["tasks"] }); },
+  });
   const makeScript = async () => {
     const bytes = crypto.getRandomValues(new Uint8Array(24));
     const secret = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-    const r = await save.mutateAsync({ secret, domains: domainList, ...(folder ? { destFolder: folder } : {}) });
-    setScript(driveImporterScript({ apiBase: s!.apiBase, secret, destFolderId: r.destFolderId, domains: domainList }));
+    const r = await save.mutateAsync({ secret, ...(folder ? { destFolder: folder } : {}) });
+    setScript(driveImporterScript({ apiBase: s!.apiBase, secret, destFolderId: r.destFolderId }));
     setCopied(false);
   };
-  const inp = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm md:h-10";
   if (mode === "demo") return null;
+  const inp = "h-11 w-full rounded-lg border border-line bg-bg px-3 text-sm md:h-10";
+  const ready = !!s?.configured;
+  const r = scan.data;
   return (
     <Card>
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="font-semibold text-navy">Tự động nhập công văn được chia sẻ (Google Drive)</h2>
-        {s?.lastSeenAt ? <Badge tone="ok">Đang chạy · lần cuối {relativeVi(s.lastSeenAt, appNow())} · {s.imported} tệp</Badge> : <Badge>Chưa chạy</Badge>}
+        <h2 className="font-semibold text-navy">Dán tin nhắn công văn (Zalo) → Quét & ghi sổ</h2>
+        {s?.sheetUrl && <a href={s.sheetUrl} target="_blank" rel="noopener noreferrer" className="ml-auto text-sm font-medium text-brand hover:underline">Mở Sổ công văn (Google Sheet) ↗</a>}
       </div>
-      <p className="mt-1 text-sm text-muted">Một Google Apps Script chạy bằng tài khoản của bạn, mỗi 30 phút: tìm tệp/thư mục mới trong “Được chia sẻ với tôi”, chép vào thư mục của bạn, gửi sang EduIntel. AI phân loại (công văn, thông báo, kế hoạch, giấy mời…), điền số hiệu, trích yếu và <b>đề xuất việc cần làm</b> theo các hạn trong văn bản — bạn chấp nhận trong Công việc. Tệp có chữ “MẬT” trong tên luôn được xếp loại Mật, không gửi AI.</p>
-      <div className="mt-3 grid gap-3 md:grid-cols-2">
-        <label className="grid gap-1 text-sm">
-          Thư mục của bạn để lưu bản sao (link hoặc mã)
-          <input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder={s?.destFolderId ? `Đang dùng: ${s.destFolderId}` : "https://drive.google.com/drive/folders/…"} className={inp} spellCheck={false} />
-        </label>
-        <label className="grid gap-1 text-sm">
-          Chỉ nhận từ email thuộc tên miền (để trống = từ mọi người)
-          <input value={domains ?? s?.domains.join(", ") ?? ""} onChange={(e) => setDomains(e.target.value)} placeholder="dnpu.edu.vn" className={inp} spellCheck={false} />
-        </label>
-      </div>
-      <label className="mt-3 flex items-start gap-2 text-sm">
-        <input type="checkbox" className="mt-0.5 h-5 w-5" checked={!!s?.aiForImported} onChange={(e) => save.mutate({ aiForImported: e.target.checked })} />
-        <span>Tôi xác nhận được phép gửi công văn nhập tự động (Nội bộ) tới AI để phân loại và trích hạn. <span className="text-muted">Cần bật thêm “AI cho tài liệu Nội bộ” trong Hệ thống → Cài đặt.</span></span>
-      </label>
-      <ol className="mt-3 grid list-decimal gap-2 pl-5 text-sm">
-        <li>
-          <Button variant="primary" onClick={() => void makeScript()} disabled={save.isPending || !s || (!folder && !s.destFolderId) || !s.canStore}>Tạo mã Apps Script</Button>
-          {!folder && !s?.destFolderId && <span className="ml-2 text-xs text-muted">Dán link thư mục trước.</span>}
-          {script && (
-            <div className="mt-2 grid gap-1">
-              <textarea readOnly value={script} className="h-40 w-full rounded-lg border border-line bg-bg p-2 font-mono text-[11px]" onFocus={(e) => e.currentTarget.select()} />
-              <div className="flex flex-wrap items-center gap-2">
-                <Button onClick={() => void navigator.clipboard?.writeText(script).then(() => setCopied(true))}>{copied ? "Đã copy" : "Copy mã"}</Button>
-                <span className="text-xs text-muted">Mật khẩu trong mã chỉ hiện một lần; bấm “Tạo mã” lại sẽ đổi mật khẩu (phải dán lại).</span>
-              </div>
+      <p className="mt-1 text-sm text-muted">Dán nguyên tin nhắn của Khoa (danh sách “1. Quyết định số … V/v …” và link Drive). Ứng dụng tách link để lấy tệp về thư mục Drive của bạn, ghi từng văn bản thành một dòng trong <b>Sổ công văn</b> (Ngày nhận · Loại · Số · Trích yếu · Nhóm · Loại cụ thể · Hạn · Tệp), AI phân loại theo nhóm DNU và đề xuất việc cần làm theo các hạn trong văn bản.</p>
+      <form className="mt-3 grid gap-2" onSubmit={(e) => { e.preventDefault(); if (link.trim()) scan.mutate(link.trim()); }}>
+        <textarea value={link} onChange={(e) => setLink(e.target.value)} rows={6} placeholder={"Kính gửi quý thầy cô:\n1. Quyết định số 2311 V/v …\n2. Công văn số 2319 V/v …\nQuý thầy cô xem văn bản tại link: https://drive.google.com/drive/folders/…"} className="w-full rounded-lg border border-line bg-bg p-3 text-sm" aria-label="Tin nhắn hoặc link Google Drive" disabled={!ready} />
+        <div><Button type="submit" variant="primary" disabled={!ready || link.trim().length < 10 || scan.isPending}><Sparkles size={16} aria-hidden /> {scan.isPending ? "Đang quét & ghi sổ… (có thể mất 1–3 phút)" : "Quét & ghi sổ"}</Button></div>
+      </form>
+      {!ready && s && <p className="mt-2 text-sm text-warn">Cần cài đặt một lần (khoảng 5 phút) trước khi quét — mở “Cài đặt lần đầu” bên dưới.</p>}
+      {scan.isError && <p className="mt-2 text-sm text-bad">{scan.error instanceof ApiError ? scan.error.message : "Lỗi"}</p>}
+      {r && (
+        <div className="mt-3 grid gap-3 rounded-lg bg-bg p-3 text-sm">
+          {r.scans.map((x, k) => (
+            <p key={k}>
+              {x.ok === false ? <span className="text-bad">{x.message}</span> : <>Thư mục <b>{x.title}</b>: {x.found} tệp · lấy mới <b>{x.imported?.length ?? 0}</b>{x.duplicates ? ` · đã có ${x.duplicates}` : ""}{x.skipped?.length ? ` · bỏ qua ${x.skipped.length}` : ""}{x.errors?.length ? <span className="text-bad"> · lỗi: {x.errors.join("; ")}</span> : null}</>}
+            </p>
+          ))}
+          {r.rows.length > 0 && (
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[36rem] text-sm">
+                <thead><tr className="border-b border-line text-left text-xs text-muted"><th className="py-1 pr-2">Loại · Số</th><th className="py-1 pr-2">Trích yếu</th><th className="py-1 pr-2">Nhóm</th><th className="py-1">Tệp</th></tr></thead>
+                <tbody>
+                  {r.rows.map((x) => (
+                    <tr key={x.stt} className="border-b border-line/60 align-top last:border-0">
+                      <td className="whitespace-nowrap py-1 pr-2 font-medium">{x.kind} {x.number}</td>
+                      <td className="py-1 pr-2">{x.subject}{x.deadline && <b className="text-bad"> · hạn {formatDateOnly(x.deadline)}</b>}</td>
+                      <td className="py-1 pr-2">{x.group ? <>{x.group}{x.topic && <div className="text-xs text-muted">{x.topic}</div>}</> : <span className="text-muted">Chưa rõ</span>}</td>
+                      <td className="py-1">{x.fileUrl ? <a className="text-brand hover:underline" href={x.fileUrl} target="_blank" rel="noopener noreferrer">Mở</a> : <span className="text-xs text-muted">—</span>}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
-        </li>
-        <li>Mở <a className="text-brand hover:underline" href="https://script.google.com/home/projects/create" target="_blank" rel="noopener noreferrer">script.google.com → Dự án mới</a>, xoá mã có sẵn, dán mã vừa copy, bấm 💾 Lưu.</li>
-        <li>Ở thanh trên chọn hàm <b>setup</b> → bấm <b>Run</b> → cấp quyền (Advanced → Go to … → Allow). Không cần Deploy.</li>
-        <li>Xem “Execution log”: dòng “EduIntel: đã nhập N tệp mới”. Từ đó script tự chạy mỗi 30 phút.</li>
-      </ol>
-      {save.isError && <p className="mt-2 text-sm text-bad">{save.error instanceof ApiError ? save.error.message : "Lỗi"}</p>}
+          {r.sheet && (r.sheet.sheetUrl ? <p>Đã ghi <b>{r.sheet.added}</b> dòng vào <a className="font-medium text-brand hover:underline" href={r.sheet.sheetUrl} target="_blank" rel="noopener noreferrer">Sổ công văn ↗</a>{r.sheet.skipped ? ` (bỏ qua ${r.sheet.skipped} dòng đã có)` : ""}.</p> : <p className="text-bad">Không ghi được Sheet: {r.sheet.message}</p>)}
+        </div>
+      )}
+
+      <button type="button" className="mt-4 text-sm font-medium text-brand hover:underline" aria-expanded={showSetup || !ready} onClick={() => setShowSetup((v) => !v)}>
+        {ready ? (showSetup ? "Ẩn cài đặt" : "Cài đặt trình quét") : "Cài đặt lần đầu"}
+      </button>
+      {(showSetup || (!ready && s)) && (
+        <div className="mt-2 grid gap-3 border-t border-line pt-3 text-sm">
+          <label className="grid gap-1">
+            Thư mục Drive của bạn để lưu bản sao (link hoặc mã)
+            <input value={folder} onChange={(e) => setFolder(e.target.value)} placeholder={s?.destFolderId ? `Đang dùng: ${s.destFolderId}` : "https://drive.google.com/drive/folders/…"} className={inp} spellCheck={false} />
+          </label>
+          <label className="flex items-start gap-2">
+            <input type="checkbox" className="mt-0.5 h-5 w-5" checked={!!s?.aiForImported} onChange={(e) => save.mutate({ aiForImported: e.target.checked })} />
+            <span>Tôi xác nhận được phép gửi công văn quét được (Nội bộ) tới AI để phân loại và trích hạn. <span className="text-muted">Cần bật thêm “AI cho tài liệu Nội bộ” trong Hệ thống → Cài đặt. Tệp có chữ “MẬT” trong tên không bao giờ gửi AI.</span></span>
+          </label>
+          <ol className="grid list-decimal gap-2 pl-5">
+            <li>
+              <Button variant="primary" onClick={() => void makeScript()} disabled={save.isPending || !s || (!folder && !s.destFolderId) || !s.canStore}>Tạo mã Apps Script</Button>
+              {!folder && !s?.destFolderId && <span className="ml-2 text-xs text-muted">Dán link thư mục trước.</span>}
+              {script && (
+                <div className="mt-2 grid gap-1">
+                  <textarea readOnly value={script} className="h-40 w-full rounded-lg border border-line bg-bg p-2 font-mono text-[11px]" onFocus={(e) => e.currentTarget.select()} />
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button onClick={() => void navigator.clipboard?.writeText(script).then(() => setCopied(true))}>{copied ? "Đã copy" : "Copy mã"}</Button>
+                    <span className="text-xs text-muted">Mật khẩu trong mã chỉ hiện một lần; tạo mã lại thì phải dán và Deploy lại.</span>
+                  </div>
+                </div>
+              )}
+            </li>
+            <li>Đăng nhập Google bằng <b>tài khoản được chia sẻ công văn</b>, mở <a className="text-brand hover:underline" href="https://script.google.com/home/projects/create" target="_blank" rel="noopener noreferrer">script.google.com → Dự án mới</a>, xoá mã có sẵn, dán mã, bấm 💾 Lưu.</li>
+            <li>Chọn hàm <b>setup</b> → <b>Run</b> → cấp quyền (Advanced → Go to … → Allow).</li>
+            <li><b>Deploy → New deployment</b> → bánh răng chọn <b>Web app</b> → Execute as: <b>Me</b> · Who has access: <b>Anyone</b> → Deploy.</li>
+            <li>
+              Dán <b>Web app URL</b> vào đây:
+              <form className="mt-1 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); save.mutate({ scriptUrl }, { onSuccess: () => setScriptUrl("") }); }}>
+                <input value={scriptUrl} onChange={(e) => setScriptUrl(e.target.value.trim())} placeholder={s?.scriptUrl ?? "https://script.google.com/macros/s/…/exec"} className={`${inp} min-w-0 flex-1`} spellCheck={false} />
+                <Button type="submit" disabled={!scriptUrl || save.isPending}>Lưu link</Button>
+              </form>
+            </li>
+          </ol>
+          {save.isError && <p className="text-bad">{save.error instanceof ApiError ? save.error.message : "Lỗi"}</p>}
+        </div>
+      )}
     </Card>
   );
 }

@@ -19,3 +19,4 @@ export * from "./glance";
 export * from "./relay";
 export * from "./importer";
 export * from "./dnuGroups";
+export * from "./zaloMessage";

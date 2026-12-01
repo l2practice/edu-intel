@@ -1,0 +1,51 @@
+import { describe, expect, it } from "vitest";
+import { classifyTitleByKeywords, matchesRow, parseZaloMessage } from "./zaloMessage";
+
+// The Khoa's message as the owner pasted it (01/12/2026).
+const MSG = `Truong Hoat
+Kính gửi quý thầy cô:
+1. Quyết định số 2311 V/v ban hành Quy chế đánh giá, xếp loại chất lượng các đơn vị thuộc, trực thuộc và viên chức Trường Đại học Đồng Nai. (mới).
+2. Công văn số 2319 V/v triển khai thực hiện đánh giá, xếp loại chất lượng các đơn vị và đánh giá, xếp loại viên chức năm 2026.
+3. Quyết định số 2266 V/v quyết định ban hành quy chế tổ chức và hoạt động của Tạp chí Khoa học trường Đại học Đồng Nai.
+4. Quyết định số 2267 V/v quyết định ban hành chiến lược phát triển Tạp chí Khoa học Trường Đại học Đồng Nai giai đoạn 2026-2030, tầm nhìn đến năm 2035.
+5. Công văn số 2269 V/v dời lịch thi kết thúc học phần Học kỳ 1 (2026-2027) Đại học khóa 13,14,15 và Cao đẳng khóa 46.47 tại cơ sở 1.
+6. Kế hoạch số 2270 V/v kế hoạch thi kết thúc học phần học kỳ 1 (2026-2027) đại học sư phạm khóa 13, cao đẳng khóa 46.
+7. Công văn số 2279 V/v triển khai thực hiện lập hồ sơ và nộp lưu hồ sơ điện tử trên Hệ thống quản lý hồ sơ lưu trữ điện tử.
+8. Kế hoạch số 2281 V/v kế hoạch lịch thi kết thúc học phần học kỳ 1, năm học 2026-2027.
+9. Kế hoạch số 2271 V/v kế hoạch thi kết thúc học phần học kỳ 1 (2026-2027) đại học sư phạm khóa 15.
+10. Kế hoạch số 2272 V/v kế hoạch thi kết thúc học phần học kỳ 1 (2026-2027) đại học sư phạm khóa 14, cao đẳng khóa 47.
+11. Công văn số 2306 V/v hướng dẫn chế độ hỗ trợ và thủ tục thanh toán đối với giảng viên giảng dạy tại Cơ sở 2 - phường Bình Phước năm học 2026-2027.
+Quý thầy cô xem văn bản tại link: https://drive.google.com/drive/folders/1cn4xQXSpz9EdyOLMsklBMyQUS0tjLx_L?usp=sharing
+VB ĐẾN 01.12.2026 - Google Drive
+drive.google.com
+11:08`;
+
+describe("Zalo message → register rows", () => {
+  const p = parseZaloMessage(MSG, "2026-12-01");
+  it("extracts the Drive folder, 11 rows with kind/number/subject and the received date", () => {
+    expect(p.links).toEqual([{ url: "https://drive.google.com/drive/folders/1cn4xQXSpz9EdyOLMsklBMyQUS0tjLx_L?usp=sharing", kind: "folder", id: "1cn4xQXSpz9EdyOLMsklBMyQUS0tjLx_L" }]);
+    expect(p.receivedDate).toBe("2026-12-01");
+    expect(p.rows).toHaveLength(11);
+    expect(p.rows[0]).toMatchObject({ stt: 1, kind: "Quyết định", number: "2311", subject: expect.stringMatching(/^V\/v ban hành Quy chế đánh giá/) });
+    expect(p.rows.map((r) => r.kind)).toEqual(["Quyết định", "Công văn", "Quyết định", "Quyết định", "Công văn", "Kế hoạch", "Công văn", "Kế hoạch", "Kế hoạch", "Kế hoạch", "Công văn"]);
+    expect(p.rows[10]!.subject).toMatch(/Bình Phước năm học 2026-2027\.$/);
+  });
+  it("wrapped lines (as Zalo shows them) are joined into one row", () => {
+    const wrapped = parseZaloMessage("1. Công văn số 2319 V/v triển khai thực hiện đánh giá,\nxếp loại chất lượng năm 2026.\n2. Kế hoạch số 2270 V/v thi kết thúc học phần", "2026-12-01");
+    expect(wrapped.rows.map((r) => r.subject)).toEqual(["V/v triển khai thực hiện đánh giá, xếp loại chất lượng năm 2026.", "V/v thi kết thúc học phần"]);
+    expect(wrapped.receivedDate).toBe("2026-12-01");
+  });
+  it("keyword fallback puts the Khoa's documents in sensible groups", () => {
+    const g = p.rows.map((r) => classifyTitleByKeywords(r.subject).group);
+    expect(g[0]).toBe("Tổ chức – Hành chính và Nhân sự");
+    expect(g[4]).toBe("Khảo thí và Đảm bảo chất lượng");
+    expect(g[6]).toBe("Tổ chức – Hành chính và Nhân sự");
+    expect(g[10]).toBe("Tài chính, Phúc lợi và Công tác Sinh viên – Đoàn thể");
+    expect(g[2]).toBe("Nghiên cứu khoa học và Chuyên môn");
+  });
+  it("matches a row to its file by number", () => {
+    expect(matchesRow(p.rows[0]!, { fileName: "QD 2311 quy che danh gia.pdf", number: null })).toBe(true);
+    expect(matchesRow(p.rows[0]!, { fileName: "QD 23110.pdf", number: null })).toBe(false);
+    expect(matchesRow(p.rows[0]!, { fileName: "x.pdf", number: "2311/QĐ-ĐHĐN" })).toBe(true);
+  });
+});

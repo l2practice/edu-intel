@@ -40,6 +40,12 @@ import {
   CONGBAO_ATTACHMENT_HOSTS,
   docIdFor,
   driveFolderIdFrom,
+  driveLinkFrom,
+  parseZaloMessage,
+  matchesRow,
+  classifyTitleByKeywords,
+  REGISTER_COLUMNS,
+  RELAY_URL_RE,
   CONFIDENTIAL_NAME_RE,
   MAX_UPLOAD_BYTES,
 } from "@eduintel/shared";
@@ -49,7 +55,7 @@ import { decryptSecret, encryptSecret, hmacSign, hmacVerify } from "./crypto";
 import { buildDigest } from "./digest";
 import * as drive from "./drive";
 import type { Env } from "./env";
-import { analyzeItems, analyzePdf, extractDocument, geminiCall, geminiError, resolveRelay, quotaPolicy, resolveAi, saveAiSettings, sourceDocFor, validateModel } from "./gemini";
+import { analyzeItems, analyzePdf, classifyTitles, extractDocument, geminiCall, geminiError, resolveRelay, quotaPolicy, resolveAi, saveAiSettings, sourceDocFor, validateModel } from "./gemini";
 import { isLocalFile, isLocalSession, localDelete, localGet, localPut, localStart } from "./localFiles";
 import { safeFetchPdf } from "./fetcher";
 import { HttpError, json, readJson } from "./http";
@@ -798,7 +804,11 @@ route("POST", "/api/docs/:id/analyze", async (c, p, uid) => {
   // owner's Apps Script resends it on its next run (≤ 30 min).
   if (d.source === "drive_import") {
     await c.store.commit([{ type: "merge", col: COL.privateDocs(uid), id: d.id, data: { aiRequested: true, updatedAt: c.now.toISOString() } }]);
-    return json({ ok: true, queued: true, message: "Đã xếp hàng: Apps Script sẽ gửi lại tệp này trong lượt kế tiếp (tối đa 30 phút), rồi AI trích xuất." });
+    // Ask the owner's script to resend the copy now; it calls /api/import/content, which runs the AI.
+    const r = await callScript(c, { action: "resend", items: [{ id: d.id, driveFileId: d.driveFileId }] }).catch((e: Error) => ({ ok: false, message: e.message }));
+    const after = (await c.store.get<PrivateDocument>(COL.privateDocs(uid), d.id))?.data;
+    if (after?.extraction && !after.aiRequested) return json({ ok: true, message: `AI đã đọc${after.extraction.topic ? `: ${after.extraction.topic}` : ""}.` });
+    return json({ ok: false, message: `Chưa đọc được: ${"message" in r && r.message ? r.message : "Apps Script không gửi lại tệp"}` });
   }
   let bytes: Uint8Array;
   if (isLocalFile(d.driveFileId)) {
@@ -814,6 +824,10 @@ route("POST", "/api/docs/:id/analyze", async (c, p, uid) => {
 interface ImporterDoc {
   secretEnc: string | null;
   destFolderId: string | null;
+  /** Owner's Apps Script web-app URL (https://script.google.com/macros/s/…/exec). */
+  scriptUrl?: string | null;
+  /** The owner's "Sổ công văn" Google Sheet (created by the script). */
+  sheetUrl?: string | null;
   domains: string[];
   /** Owner's explicit authorisation to send imported (Nội bộ) files to cloud AI. */
   aiForImported: boolean;
@@ -827,11 +841,11 @@ const importerDoc = async (c: Ctx) =>
 
 route("GET", "/api/import/settings", async (c) => {
   const d = await importerDoc(c);
-  return json({ configured: !!d.secretEnc && !!d.destFolderId, destFolderId: d.destFolderId, domains: d.domains, aiForImported: d.aiForImported, lastSeenAt: d.lastSeenAt, imported: d.imported, apiBase: new URL(c.req.url).origin, canStore: !!c.env.TOKEN_ENC_KEY || c.env.ENVIRONMENT === "local" });
+  return json({ configured: !!d.secretEnc && !!d.destFolderId && !!d.scriptUrl, scriptUrl: d.scriptUrl ?? null, sheetUrl: d.sheetUrl ?? null, destFolderId: d.destFolderId, domains: d.domains, aiForImported: d.aiForImported, lastSeenAt: d.lastSeenAt, imported: d.imported, apiBase: new URL(c.req.url).origin, canStore: !!c.env.TOKEN_ENC_KEY || c.env.ENVIRONMENT === "local" });
 });
 
 route("PUT", "/api/import/settings", async (c) => {
-  const b = z.object({ secret: z.string().regex(/^[A-Za-z0-9_-]{24,100}$/).optional(), destFolder: z.string().max(300).optional(), domains: z.array(z.string().regex(/^[a-z0-9.-]{3,100}$/i)).max(10).optional(), aiForImported: z.boolean().optional() }).parse(await readJson(c.req));
+  const b = z.object({ secret: z.string().regex(/^[A-Za-z0-9_-]{24,100}$/).optional(), scriptUrl: z.string().max(300).nullable().optional(), destFolder: z.string().max(300).optional(), domains: z.array(z.string().regex(/^[a-z0-9.-]{3,100}$/i)).max(10).optional(), aiForImported: z.boolean().optional() }).parse(await readJson(c.req));
   const d = await importerDoc(c);
   const next: ImporterDoc = { ...d, updatedAt: c.now.toISOString() };
   if (b.secret) {
@@ -845,18 +859,103 @@ route("PUT", "/api/import/settings", async (c) => {
     next.destFolderId = id;
   }
   if (b.domains) next.domains = b.domains.map((x) => x.toLowerCase());
+  if (b.scriptUrl === null) next.scriptUrl = null;
+  else if (b.scriptUrl !== undefined) {
+    const u = b.scriptUrl.trim();
+    if (!RELAY_URL_RE.test(u)) throw new HttpError(400, "bad_script_url", "Link phải có dạng https://script.google.com/macros/s/…/exec (Web app URL sau khi Deploy)");
+    next.scriptUrl = u;
+  }
   if (b.aiForImported !== undefined) next.aiForImported = b.aiForImported;
   await c.store.commit([{ type: "set", col: COL.secrets(c.env.OWNER_UID), id: "importer", data: next as unknown as Record<string, unknown> }, audit("owner", "importer_settings", null, Object.keys(b).join(","), c.now)]);
   return json({ ok: true, destFolderId: next.destFolderId });
+});
+
+async function importerSecret(c: Ctx, d: ImporterDoc): Promise<string | null> {
+  if (d.secretEnc?.startsWith("plain:")) return c.env.ENVIRONMENT === "local" ? d.secretEnc.slice(6) : null;
+  if (d.secretEnc && c.env.TOKEN_ENC_KEY) return decryptSecret(d.secretEnc, c.env.TOKEN_ENC_KEY, IMPORTER_AAD).catch(() => null);
+  return null;
+}
+
+/** Call the owner's Apps Script web app (it follows Google's 302 to googleusercontent.com). */
+async function callScript(c: Ctx, body: Record<string, unknown>): Promise<Record<string, unknown> & { ok?: boolean; message?: string }> {
+  const d = await importerDoc(c);
+  const secret = await importerSecret(c, d);
+  if (!d.scriptUrl || !secret) throw new HttpError(409, "importer_not_configured", "Chưa cài trình quét: làm các bước “Cài đặt lần đầu” trên trang Công văn DNU");
+  let r: Response;
+  try {
+    r = await (c.fetchImpl ?? fetch)(d.scriptUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, secret }), redirect: "follow" });
+  } catch {
+    throw new HttpError(502, "script_unreachable", "Không gọi được Apps Script");
+  }
+  if (!r.ok) throw new HttpError(502, "script_http", `Apps Script trả HTTP ${r.status}`);
+  let j: Record<string, unknown> & { ok?: boolean; message?: string };
+  try {
+    j = (await r.json()) as typeof j;
+  } catch {
+    throw new HttpError(502, "script_not_json", "Apps Script không trả JSON — kiểm tra Deploy: Web app, Who has access = Anyone");
+  }
+  if (j.message === "secret mismatch") throw new HttpError(502, "script_secret", "Sai mật khẩu — dán lại đúng mã vừa tạo và Deploy lại (Manage deployments → New version)");
+  return j;
+}
+
+route("POST", "/api/import/scan", async (c) => {
+  const b = z.object({ url: z.string().min(10).max(500) }).parse(await readJson(c.req));
+  const link = driveLinkFrom(b.url);
+  if (!link) throw new HttpError(400, "bad_link", "Dán link Google Drive (thư mục …/folders/… hoặc tệp …/file/d/…)");
+  const r = await callScript(c, { action: "scan", kind: link.kind, id: link.id });
+  await c.store.commit([audit("owner", "import_scan", link.id, `${link.kind}: ${JSON.stringify({ found: r.found, imported: Array.isArray(r.imported) ? r.imported.length : 0 })}`, c.now)]);
+  return json(r);
+});
+
+/**
+ * Paste a whole Zalo message from the Khoa: scan every Drive link in it (files → Drive + AI), turn
+ * each numbered line into a register row (kind, number, subject, group, deadline, file link) and
+ * append the rows to the owner's Google Sheet "Sổ công văn" through their Apps Script.
+ */
+route("POST", "/api/import/message", async (c, _p, uid) => {
+  const b = z.object({ text: z.string().min(10).max(20_000) }).parse(await readJson(c.req));
+  const msg = parseZaloMessage(b.text, vnDateOf(c.now));
+  if (!msg.links.length && !msg.rows.length) throw new HttpError(400, "nothing_found", "Không thấy link Google Drive hay danh sách văn bản đánh số (1. …, 2. …) trong nội dung đã dán");
+  const scans: Record<string, unknown>[] = [];
+  for (const l of msg.links.slice(0, 3)) scans.push({ link: l.url, ...(await callScript(c, { action: "scan", kind: l.kind, id: l.id })) });
+
+  // Match rows to imported files; group from the file's AI reading, else titles (AI if allowed), else keywords.
+  const docs = await c.store.query<PrivateDocument>(COL.privateDocs(uid), { orderBy: [{ field: "createdAt", dir: "desc" }], limit: 300 });
+  const matched = msg.rows.map((r) => docs.find((d) => matchesRow(r, d)) ?? null);
+  const imp = await importerDoc(c);
+  const prefs = await loadPrefs(c.store, uid);
+  const aiTitlesAllowed = imp.aiForImported && prefs.allowCloudAiForInternal && !!prefs.aiPrivacyAcknowledgedAt;
+  const needAi = msg.rows.map((r, i) => (!matched[i]?.category && !CONFIDENTIAL_NAME_RE.test(r.subject.toUpperCase()) ? i : -1)).filter((i) => i >= 0);
+  const aiTitles = aiTitlesAllowed && needAi.length ? await classifyTitles(c.store, c.env, needAi.map((i) => `${msg.rows[i]!.kind ?? ""} ${msg.rows[i]!.subject}`), { now: c.now, fetchImpl: c.fetchImpl }).catch(() => null) : null;
+  const folderUrl = msg.links.find((l) => l.kind === "folder")?.url ?? msg.links[0]?.url ?? null;
+  const fmt = (d: string | null) => (d ? d.split("-").reverse().join("/") : "");
+  const rows = msg.rows.map((r, i) => {
+    const d = matched[i];
+    const byAi = aiTitles?.[needAi.indexOf(i)] ?? null;
+    const byKw = classifyTitleByKeywords(`${r.kind ?? ""} ${r.subject}`);
+    const group = d?.category ?? byAi?.group ?? byKw.group;
+    const topic = d?.extraction?.topic ?? byAi?.topic ?? byKw.topic;
+    const deadline = d?.extraction?.deadlines.map((x) => x.date).sort()[0] ?? d?.deadline ?? null;
+    return { stt: r.stt, kind: r.kind, number: r.number, subject: r.subject, group, topic, deadline, fileUrl: d?.driveUrl ?? null, docId: d?.id ?? null, classifiedBy: d?.category ? "file" : byAi?.group ? "ai_title" : byKw.group ? "keywords" : null };
+  });
+  let sheet: Record<string, unknown> | null = null;
+  if (rows.length) {
+    sheet = await callScript(c, {
+      action: "sheet",
+      columns: [...REGISTER_COLUMNS],
+      rows: rows.map((r) => [fmt(msg.receivedDate), r.kind ?? "", r.number ?? "", r.subject, r.group ?? "", r.topic ?? "", fmt(r.deadline), r.fileUrl ? { url: r.fileUrl, label: "Mở tệp" } : "", folderUrl ? { url: folderUrl, label: "Thư mục" } : "", r.stt, r.classifiedBy === "keywords" ? "Phân loại theo từ khoá" : ""]),
+    });
+    if (typeof sheet.sheetUrl === "string") await c.store.commit([{ type: "merge", col: COL.secrets(uid), id: "importer", data: { sheetUrl: sheet.sheetUrl } }]);
+  }
+  await c.store.commit([audit("owner", "import_message", null, `${msg.links.length} links, ${rows.length} rows`, c.now)]);
+  return json({ receivedDate: msg.receivedDate, scans, rows, sheet });
 });
 
 /** Bearer check for the Apps Script (constant-time via HMAC verify). Returns the importer settings. */
 async function requireImporter(c: Ctx): Promise<ImporterDoc> {
   const d = await importerDoc(c);
   const m = /^Bearer (.+)$/.exec(c.req.headers.get("Authorization") ?? "");
-  let secret: string | null = null;
-  if (d.secretEnc?.startsWith("plain:")) secret = c.env.ENVIRONMENT === "local" ? d.secretEnc.slice(6) : null;
-  else if (d.secretEnc && c.env.TOKEN_ENC_KEY) secret = await decryptSecret(d.secretEnc, c.env.TOKEN_ENC_KEY, IMPORTER_AAD).catch(() => null);
+  const secret = await importerSecret(c, d);
   if (!secret || !m || !(await hmacVerify(secret, "importer", await hmacSign(m[1]!, "importer")))) throw new HttpError(401, "bad_importer_token");
   return d;
 }
@@ -910,7 +1009,7 @@ route(
     if (existing) {
       // Same content already in the library (e.g. shared twice): remember this source too.
       if (!existing.data.sourceFileId) await c.store.commit([{ type: "merge", col: COL.privateDocs(uid), id, data: { sourceFileId: b.sourceFileId } }]);
-      return json({ ok: true, duplicate: true, id });
+      return json({ ok: true, duplicate: true, id, group: existing.data.category ?? null });
     }
     const confidential = CONFIDENTIAL_NAME_RE.test(b.fileName.toUpperCase());
     const doc: PrivateDocument = {
@@ -925,9 +1024,10 @@ route(
       { type: "merge", col: COL.secrets(uid), id: "importer", data: { lastSeenAt: c.now.toISOString(), imported: imp.imported + 1 } },
       audit("system", "doc_import", id, `${b.mimeType} ${b.sizeBytes}B ${doc.classification}`, c.now),
     ]);
-    let ai: { ok: boolean; message: string } = { ok: false, message: "Không gửi nội dung cho AI" };
+    let ai: { ok: boolean; message: string; extraction?: unknown } = { ok: false, message: "Không gửi nội dung cho AI" };
     if (b.contentB64) ai = await runDocExtraction(c, uid, doc, { b64: b.contentB64, size: b.sizeBytes });
-    return json({ ok: true, id, classification: doc.classification, ai: { ok: ai.ok, message: ai.message } });
+    const x = ai.extraction as { group?: string | null; topic?: string | null } | undefined;
+    return json({ ok: true, id, classification: doc.classification, group: x?.group ?? null, topic: x?.topic ?? null, ai: { ok: ai.ok, message: ai.message } });
   },
   "none",
 );
