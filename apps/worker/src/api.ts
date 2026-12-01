@@ -60,7 +60,7 @@ import { isLocalFile, isLocalSession, localDelete, localGet, localPut, localStar
 import { safeFetchPdf } from "./fetcher";
 import { HttpError, json, readJson } from "./http";
 import { emptyState } from "./ingest";
-import { adapterSupported, loadPrefs, loadSources, processSource, ruleFromPrefs, sourceSync } from "./scheduler";
+import { adapterSupported, loadPrefs, loadSources, processSource, ruleFromPrefs, snapshotInvalidateOp, snapshotOps, sourceSync } from "./scheduler";
 import { COL, type DocStore, type WriteOp } from "./store/types";
 
 export interface Ctx {
@@ -121,7 +121,7 @@ const SCOPE_FILTERS: Record<string, (s: Source) => boolean> = {
 };
 
 async function scopeStatuses(c: Ctx): Promise<Record<string, SyncStatus>> {
-  const { sources, states } = await loadSources(c.store);
+  const { sources, states } = await loadSources(c.store, c.now);
   const enabled = sources.filter((s) => s.enabled && adapterSupported(s));
   const out: Record<string, SyncStatus> = {};
   for (const [scope, f] of Object.entries(SCOPE_FILTERS)) {
@@ -383,7 +383,7 @@ route("GET", "/api/legal/ics", async (c) => {
 // ───────────────────────── Sources ─────────────────────────
 
 route("GET", "/api/sources", async (c) => {
-  const { sources, states } = await loadSources(c.store);
+  const { sources, states } = await loadSources(c.store, c.now);
   return json({
     asOf: c.now.toISOString(),
     sources: sources.map((s) => ({ ...s, state: states.get(s.id) ?? null, sync: sourceSync(s, states.get(s.id), c.now), adapterSupported: adapterSupported(s) })),
@@ -399,7 +399,7 @@ route("GET", "/api/sources/:id/checks", async (c, p) => {
 route("POST", "/api/sources/seed", async (c) => {
   let created = 0;
   for (const s of SEED_SOURCES) if (await c.store.createIfAbsent(COL.sources, s.id, s as unknown as Record<string, unknown>)) created++;
-  await c.store.commit([audit("owner", "sources_seed", null, `created ${created}`, c.now)]);
+  await c.store.commit([audit("owner", "sources_seed", null, `created ${created}`, c.now), ...(created ? [snapshotInvalidateOp()] : [])]);
   return json({ created, total: SEED_SOURCES.length });
 });
 
@@ -413,14 +413,14 @@ route("PATCH", "/api/sources/:id", async (c, p) => {
   // Changing the URL or hosts invalidates prior verification.
   if (patch.url && patch.url !== cur.data.url) next.verification = "candidate";
   if (!next.allowedHosts.some((h) => new URL(next.url).hostname.endsWith(h))) throw new HttpError(400, "url_not_in_allowed_hosts");
-  await c.store.commit([{ type: "set", col: COL.sources, id: next.id, data: next as unknown as Record<string, unknown> }, audit("owner", "source_update", next.id, Object.keys(patch).join(","), c.now)]);
+  await c.store.commit([{ type: "set", col: COL.sources, id: next.id, data: next as unknown as Record<string, unknown> }, ...snapshotOps([next]), audit("owner", "source_update", next.id, Object.keys(patch).join(","), c.now)]);
   return json(next);
 });
 
 /** Manual refresh: throttled per source; runs one source inline (bounded). */
 route("POST", "/api/refresh", async (c) => {
   const b = z.object({ sourceId: z.string().max(64).optional() }).parse(await readJson(c.req));
-  const { sources, states } = await loadSources(c.store);
+  const { sources, states } = await loadSources(c.store, c.now);
   const targets = b.sourceId ? sources.filter((s) => s.id === b.sourceId) : sources.filter((s) => s.enabled && adapterSupported(s));
   if (!targets.length) throw new HttpError(404, "no_source");
   const THROTTLE_MS = 10 * 60_000;
@@ -436,12 +436,15 @@ route("POST", "/api/refresh", async (c) => {
   }
   // "Refresh all": mark due so the next cron ticks pick them up (fair, bounded). No unlimited calls.
   const ops: WriteOp[] = [];
+  const touched: SourceState[] = [];
   for (const s of targets) {
     const st = states.get(s.id) ?? emptyState(s.id);
     if (st.lastAttemptAt && c.now.getTime() - Date.parse(st.lastAttemptAt) < THROTTLE_MS) continue;
-    ops.push({ type: "set", col: COL.sourceState, id: s.id, data: { ...st, nextDueAt: c.now.toISOString() } as unknown as Record<string, unknown> });
+    const next = { ...st, nextDueAt: c.now.toISOString() };
+    touched.push(next);
+    ops.push({ type: "set", col: COL.sourceState, id: s.id, data: next as unknown as Record<string, unknown> });
   }
-  if (ops.length) await c.store.commit(ops);
+  if (ops.length) await c.store.commit([...ops, ...snapshotOps([], touched)]);
   return json({ queued: ops.length, skippedThrottled: targets.length - ops.length, note: "Đã xếp hàng; lịch chạy (cron) sẽ xử lý theo lô nhỏ" });
 });
 

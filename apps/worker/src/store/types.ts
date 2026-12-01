@@ -60,6 +60,7 @@ export const COL = {
   briefings: "briefings",
   usage: "usageCounters",
   leases: "leases",
+  system: "system",
   audit: "auditLogs",
   user: (uid: string) => `users/${uid}`,
   prefs: (uid: string) => `users/${uid}/meta`,

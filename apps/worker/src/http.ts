@@ -50,6 +50,8 @@ export function redact(s: string): string {
 export function classifySetupError(msg: string): { code: string; message: string } | null {
   if (/^firestore 400:/.test(msg) && /index/i.test(msg))
     return { code: "firestore_index_missing", message: "Firestore chưa có chỉ mục (index). Chạy: npx firebase-tools deploy --only firestore --project <dự án>, đợi vài phút rồi thử lại." };
+  if (/^firestore HTTP 429/.test(msg))
+    return { code: "firestore_quota", message: "Firestore đã dùng hết hạn mức miễn phí trong ngày. Hạn mức đặt lại lúc 15:00 (giờ Việt Nam); dữ liệu không mất." };
   if (/^firestore HTTP 403/.test(msg)) return { code: "firestore_forbidden", message: "Service account không có quyền Firestore (cần vai trò Cloud Datastore User)." };
   if (/^firestore HTTP 404/.test(msg)) return { code: "firestore_missing", message: "Chưa tạo cơ sở dữ liệu Firestore (Firebase console → Firestore Database → Create database)." };
   if (/service account token exchange failed|invalid service account json|GCP_SERVICE_ACCOUNT_JSON/.test(msg))

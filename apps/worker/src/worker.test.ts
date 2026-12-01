@@ -793,3 +793,41 @@ describe("Drive importer (owner's Apps Script)", () => {
     expect((await store.get<PrivateDocument>(COL.privateDocs("owner-1"), r.id))!.data).toMatchObject({ aiRequested: false, category: "Đào tạo và Giảng dạy" });
   });
 });
+
+describe("Firestore read budget (free tier: 50k reads/day)", () => {
+  /** Counts document reads the way Firestore bills them (1 per returned doc, min 1 per query). */
+  class CountingStore extends MemoryStore {
+    reads = 0;
+    override async get<T>(col: string, id: string) { this.reads++; return super.get<T>(col, id); }
+    override async getMany<T>(col: string, ids: string[]) { const m = await super.getMany<T>(col, ids); this.reads += Math.max(m.size, ids.length ? 1 : 0); return m; }
+    override async query<T>(col: string, q: Parameters<MemoryStore["query"]>[1]) { const r = await super.query<T>(col, q); this.reads += Math.max(r.length, 1); return r; }
+  }
+  it("loadSources reads one snapshot doc; source/state writers keep it current", async () => {
+    const { loadSources, snapshotOps } = await import("./scheduler");
+    const store = new CountingStore();
+    const srcs = SEED_SOURCES.filter((s) => s.enabled).slice(0, 40);
+    await store.commit(srcs.map((s) => ({ type: "set" as const, col: COL.sources, id: s.id, data: s as never })));
+    await loadSources(store, NOW); // builds the snapshot (full read once)
+    store.reads = 0;
+    const a = await loadSources(store, NOW);
+    expect(store.reads).toBe(1);
+    expect(a.sources).toHaveLength(40);
+    // A state written through snapshotOps is visible on the next read without touching the collections.
+    const st = { ...emptyStateFor(srcs[0]!.id), nextDueAt: "2030-01-01T00:00:00.000Z" };
+    await store.commit(snapshotOps([], [st as never]));
+    const b = await loadSources(store, NOW);
+    expect(b.states.get(srcs[0]!.id)?.nextDueAt).toBe("2030-01-01T00:00:00.000Z");
+    // Older than 6 h → rebuilt from the collections (self-healing).
+    store.reads = 0;
+    await loadSources(store, new Date(NOW.getTime() + 7 * 3_600_000));
+    expect(store.reads).toBeGreaterThan(40);
+  });
+  it("a Firestore quota error tells the owner when it resets instead of 'Lỗi máy chủ'", async () => {
+    const { classifySetupError } = await import("./http");
+    expect(classifySetupError("firestore HTTP 429")?.message).toMatch(/15:00/);
+  });
+});
+
+function emptyStateFor(id: string) {
+  return { sourceId: id, lastAttemptAt: null, lastSuccessAt: null, lastChangeAt: null, nextDueAt: null, consecutiveErrors: 0, lastError: null, etag: null, lastModified: null, lease: null };
+}

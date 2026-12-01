@@ -265,7 +265,8 @@ export interface RunOutcome {
  */
 export async function probeDates(store: DocStore, source: Source, now: Date, limit: number, fetchImpl?: typeof fetch): Promise<number> {
   if (limit <= 0) return 0;
-  const rows = await store.query<Item>(COL.items, { where: [["sourceId", "==", source.id]], limit: 200 });
+  // Only undated items (equality filters merge single-field indexes; no composite index needed).
+  const rows = await store.query<Item>(COL.items, { where: [["sourceId", "==", source.id], ["publishedAt", "==", null]], limit: 25 });
   const todo = rows.filter((i) => !i.publishedAt && !i.dateProbedAt).slice(0, limit);
   const ops: WriteOp[] = [];
   for (const it of todo) {
