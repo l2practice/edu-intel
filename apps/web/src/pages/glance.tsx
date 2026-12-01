@@ -83,7 +83,7 @@ export function GlancePage() {
       {d && (
         <div className={cx("grid gap-4", sel ? "lg:grid-cols-[minmax(0,1fr)_minmax(380px,460px)]" : "lg:grid-cols-12")}>
           <div className={cx("grid min-w-0 content-start gap-4", !sel && "lg:col-span-8")}>
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
               <IconStat icon={<FilePlus2 size={22} />} label="Mới từ lần xem trước" value={d.counts.newSinceVisit} tone="blue" />
               <IconStat icon={<Mail size={22} />} label="Chưa đọc" value={d.counts.unread} tone="blue" />
               <IconStat icon={<AlertCircle size={22} />} label="Mốc ≤ 7 ngày" value={d.counts.urgent} tone={d.counts.urgent ? "orange" : "slate"} />

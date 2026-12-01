@@ -39,10 +39,13 @@ import {
   cloudAiDecision,
   CONGBAO_ATTACHMENT_HOSTS,
   docIdFor,
+  driveFolderIdFrom,
+  CONFIDENTIAL_NAME_RE,
+  MAX_UPLOAD_BYTES,
 } from "@eduintel/shared";
 import { z } from "zod";
 import { requireOwner } from "./auth";
-import { hmacSign, hmacVerify } from "./crypto";
+import { decryptSecret, encryptSecret, hmacSign, hmacVerify } from "./crypto";
 import { buildDigest } from "./digest";
 import * as drive from "./drive";
 import type { Env } from "./env";
@@ -687,7 +690,7 @@ route("POST", "/api/docs", async (c, _p, uid) => {
     v: SCHEMA_VERSION, id, uid, driveFileId: null, fileName: b.fileName, mimeType: b.mimeType, sizeBytes: b.sizeBytes, sha256: b.sha256, classification: b.classification,
     cloudAiAuthorized: false, category: b.category ?? null, year: b.year ?? null, unit: b.unit ?? null, issuer: null, number: null, signatory: null, issuedDate: null,
     subject: null, deadline: null, notes: null, extraction: null,
-    uploadState: "uploading", ocrState: b.mimeType.startsWith("image/") ? "unavailable" : "not_needed", archived: false, createdAt: c.now.toISOString(), updatedAt: c.now.toISOString(),
+    uploadState: "uploading", ocrState: b.mimeType.startsWith("image/") ? "unavailable" : "not_needed", archived: false, source: "upload", driveUrl: null, sourceFileId: null, sharedBy: null, aiRequested: false, createdAt: c.now.toISOString(), updatedAt: c.now.toISOString(),
   };
   const local = (await drive.driveStatus(c.store, c.env, uid)).state === "local_memory";
   const session = local ? localStart(id, b.sizeBytes) : await drive.startResumable(c.store, c.env, uid, doc, c.fetchImpl);
@@ -747,38 +750,216 @@ async function deadlineTaskOps(c: Ctx, uid: string, d: PrivateDocument): Promise
   return [{ type: "set", col: COL.tasks(uid), id, data: t as unknown as Record<string, unknown> }];
 }
 
+const GATE_MESSAGE = {
+  confidential: "Tài liệu Mật không bao giờ được gửi tới AI đám mây. Hãy nhập thông tin thủ công.",
+  not_authorized: "Hãy tick “Tôi xác nhận được phép xử lý tệp này bằng AI” cho tệp này trước.",
+  privacy_not_acknowledged: "Hãy bật quyền AI cho tài liệu Nội bộ trong Cài đặt (sau khi đọc chính sách dữ liệu).",
+} as const;
+
+/**
+ * Privacy gate → AI extraction → store suggestions. Deadlines become PROPOSED tasks (the owner
+ * accepts them in Việc cần làm). For Drive imports, empty fields are filled from the extraction
+ * (the owner never typed them); fields the owner already set are never overwritten.
+ */
+async function runDocExtraction(c: Ctx, uid: string, d: PrivateDocument, content: Uint8Array | { b64: string; size: number }): Promise<{ ok: boolean; message: string; extraction?: unknown }> {
+  const gate = cloudAiDecision(d, await loadPrefs(c.store, uid));
+  if (!gate.allowed) return { ok: false, message: GATE_MESSAGE[gate.reason] };
+  if (!(d.mimeType === "application/pdf" || d.mimeType.startsWith("image/"))) return { ok: false, message: "AI hiện đọc được PDF và ảnh; với DOCX/XLSX hãy lưu thành PDF rồi tải lên." };
+  const r = await extractDocument(c.store, c.env, d, content, { now: c.now, fetchImpl: c.fetchImpl });
+  if (!r.ok) return r;
+  const x = r.extraction;
+  const fill: Record<string, unknown> = { extraction: x, aiRequested: false, updatedAt: c.now.toISOString() };
+  if (d.source === "drive_import") {
+    if (!d.number && x.fields.number) fill.number = x.fields.number;
+    if (!d.issuer && x.fields.issuer) fill.issuer = x.fields.issuer;
+    if (!d.signatory && x.fields.signatory) fill.signatory = x.fields.signatory;
+    if (!d.issuedDate && x.fields.issuedDate) fill.issuedDate = x.fields.issuedDate;
+    if (!d.subject && x.fields.subject) fill.subject = x.fields.subject;
+    if (!d.category && (x.group || x.kind)) fill.category = x.group ?? x.kind;
+    if (!d.year && x.fields.issuedDate) fill.year = Number(x.fields.issuedDate.slice(0, 4));
+  }
+  const ops: WriteOp[] = [{ type: "merge", col: COL.privateDocs(uid), id: d.id, data: fill }, audit("owner", "doc_ai_extract", d.id, `${x.deadlines.length} deadlines`, c.now)];
+  for (const dl of x.deadlines) {
+    const id = await docIdFor("task", `${d.id}|${dl.date}|${dl.task}`);
+    ops.push({ type: "set", col: COL.tasks(uid), id, data: { v: SCHEMA_VERSION, id, uid, title: dl.task.slice(0, 300), notes: `Từ ${x.kind ?? "công văn"} ${x.fields.number ?? d.number ?? d.fileName}${dl.quote ? ` — “${dl.quote}”` : ""}`.slice(0, 4000), dueDate: dl.date, priority: "high", status: "proposed", snoozedUntil: null, evidenceItemIds: [d.id], origin: "ai_suggested", createdAt: c.now.toISOString(), updatedAt: c.now.toISOString() } });
+  }
+  await c.store.commit(ops);
+  return { ok: true, message: `Đã trích xuất${x.kind || x.topic ? ` (${[x.kind, x.topic].filter(Boolean).join(" · ")})` : ""}: ${x.summary.length} ý tóm tắt, ${x.deadlines.length} hạn (đã thêm vào Việc cần làm, chờ bạn chấp nhận).`, extraction: x };
+}
+
 /** AI extraction for an uploaded document, behind the privacy gate. Results are suggestions. */
 route("POST", "/api/docs/:id/analyze", async (c, p, uid) => {
   const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), p.id!);
   if (!cur?.data.driveFileId) throw new HttpError(404, "not_found");
   const d = cur.data;
-  const prefs = await loadPrefs(c.store, uid);
-  const gate = cloudAiDecision(d, prefs);
-  if (!gate.allowed) {
-    const why = { confidential: "Tài liệu Mật không bao giờ được gửi tới AI đám mây. Hãy nhập thông tin thủ công.", not_authorized: "Hãy tick “Tôi xác nhận được phép xử lý tệp này bằng AI” cho tệp này trước.", privacy_not_acknowledged: "Hãy bật quyền AI cho tài liệu Nội bộ trong Cài đặt (sau khi đọc chính sách dữ liệu)." }[gate.reason];
-    return json({ ok: false, message: why });
+  const gate = cloudAiDecision(d, await loadPrefs(c.store, uid));
+  if (!gate.allowed) return json({ ok: false, message: GATE_MESSAGE[gate.reason] });
+  // Imports: the Worker does not hold the content and may have no Drive permission for it — the
+  // owner's Apps Script resends it on its next run (≤ 30 min).
+  if (d.source === "drive_import") {
+    await c.store.commit([{ type: "merge", col: COL.privateDocs(uid), id: d.id, data: { aiRequested: true, updatedAt: c.now.toISOString() } }]);
+    return json({ ok: true, queued: true, message: "Đã xếp hàng: Apps Script sẽ gửi lại tệp này trong lượt kế tiếp (tối đa 30 phút), rồi AI trích xuất." });
   }
-  if (!(d.mimeType === "application/pdf" || d.mimeType.startsWith("image/"))) return json({ ok: false, message: "AI hiện đọc được PDF và ảnh; với DOCX/XLSX hãy lưu thành PDF rồi tải lên." });
   let bytes: Uint8Array;
   if (isLocalFile(d.driveFileId)) {
     const b = localGet(d.driveFileId!);
     if (!b) return json({ ok: false, message: "Tệp tạm đã mất (trang đã tải lại) — hãy tải lên lại." });
     bytes = b;
   } else bytes = new Uint8Array(await (await drive.downloadFile(c.store, c.env, uid, d.driveFileId!, c.fetchImpl)).arrayBuffer());
-  const r = await extractDocument(c.store, c.env, d, bytes, { now: c.now, fetchImpl: c.fetchImpl });
-  if (!r.ok) return json(r);
-  const ops: WriteOp[] = [
-    { type: "merge", col: COL.privateDocs(uid), id: d.id, data: { extraction: r.extraction, updatedAt: c.now.toISOString() } },
-    audit("owner", "doc_ai_extract", d.id, `${r.extraction.deadlines.length} deadlines`, c.now),
-  ];
-  // Deadlines become PROPOSED tasks; the owner accepts them in Việc cần làm.
-  for (const dl of r.extraction.deadlines) {
-    const id = await docIdFor("task", `${d.id}|${dl.date}|${dl.task}`);
-    ops.push({ type: "set", col: COL.tasks(uid), id, data: { v: SCHEMA_VERSION, id, uid, title: dl.task.slice(0, 300), notes: `Từ công văn ${d.number ?? d.fileName}${dl.quote ? ` — “${dl.quote}”` : ""}`.slice(0, 4000), dueDate: dl.date, priority: "high", status: "proposed", snoozedUntil: null, evidenceItemIds: [d.id], origin: "ai_suggested", createdAt: c.now.toISOString(), updatedAt: c.now.toISOString() } });
-  }
-  await c.store.commit(ops);
-  return json({ ok: true, message: `Đã trích xuất: ${r.extraction.summary.length} ý tóm tắt, ${r.extraction.deadlines.length} hạn (đã thêm vào Việc cần làm, chờ bạn chấp nhận).`, extraction: r.extraction });
+  return json(await runDocExtraction(c, uid, d, bytes));
 });
+
+// ───────────────────────── Drive importer (owner's Apps Script) ─────────────────────────
+
+interface ImporterDoc {
+  secretEnc: string | null;
+  destFolderId: string | null;
+  domains: string[];
+  /** Owner's explicit authorisation to send imported (Nội bộ) files to cloud AI. */
+  aiForImported: boolean;
+  lastSeenAt: string | null;
+  imported: number;
+  updatedAt: string;
+}
+const IMPORTER_AAD = "drive-importer-secret";
+const importerDoc = async (c: Ctx) =>
+  (await c.store.get<ImporterDoc>(COL.secrets(c.env.OWNER_UID), "importer"))?.data ?? { secretEnc: null, destFolderId: null, domains: ["dnpu.edu.vn"], aiForImported: false, lastSeenAt: null, imported: 0, updatedAt: c.now.toISOString() };
+
+route("GET", "/api/import/settings", async (c) => {
+  const d = await importerDoc(c);
+  return json({ configured: !!d.secretEnc && !!d.destFolderId, destFolderId: d.destFolderId, domains: d.domains, aiForImported: d.aiForImported, lastSeenAt: d.lastSeenAt, imported: d.imported, apiBase: new URL(c.req.url).origin, canStore: !!c.env.TOKEN_ENC_KEY || c.env.ENVIRONMENT === "local" });
+});
+
+route("PUT", "/api/import/settings", async (c) => {
+  const b = z.object({ secret: z.string().regex(/^[A-Za-z0-9_-]{24,100}$/).optional(), destFolder: z.string().max(300).optional(), domains: z.array(z.string().regex(/^[a-z0-9.-]{3,100}$/i)).max(10).optional(), aiForImported: z.boolean().optional() }).parse(await readJson(c.req));
+  const d = await importerDoc(c);
+  const next: ImporterDoc = { ...d, updatedAt: c.now.toISOString() };
+  if (b.secret) {
+    if (c.env.TOKEN_ENC_KEY) next.secretEnc = await encryptSecret(b.secret, c.env.TOKEN_ENC_KEY, IMPORTER_AAD);
+    else if (c.env.ENVIRONMENT === "local") next.secretEnc = `plain:${b.secret}`;
+    else throw new HttpError(503, "no_enc_key", "Worker chưa có TOKEN_ENC_KEY");
+  }
+  if (b.destFolder !== undefined) {
+    const id = driveFolderIdFrom(b.destFolder);
+    if (!id) throw new HttpError(400, "bad_folder", "Dán link thư mục Google Drive (…/folders/…) hoặc mã thư mục");
+    next.destFolderId = id;
+  }
+  if (b.domains) next.domains = b.domains.map((x) => x.toLowerCase());
+  if (b.aiForImported !== undefined) next.aiForImported = b.aiForImported;
+  await c.store.commit([{ type: "set", col: COL.secrets(c.env.OWNER_UID), id: "importer", data: next as unknown as Record<string, unknown> }, audit("owner", "importer_settings", null, Object.keys(b).join(","), c.now)]);
+  return json({ ok: true, destFolderId: next.destFolderId });
+});
+
+/** Bearer check for the Apps Script (constant-time via HMAC verify). Returns the importer settings. */
+async function requireImporter(c: Ctx): Promise<ImporterDoc> {
+  const d = await importerDoc(c);
+  const m = /^Bearer (.+)$/.exec(c.req.headers.get("Authorization") ?? "");
+  let secret: string | null = null;
+  if (d.secretEnc?.startsWith("plain:")) secret = c.env.ENVIRONMENT === "local" ? d.secretEnc.slice(6) : null;
+  else if (d.secretEnc && c.env.TOKEN_ENC_KEY) secret = await decryptSecret(d.secretEnc, c.env.TOKEN_ENC_KEY, IMPORTER_AAD).catch(() => null);
+  if (!secret || !m || !(await hmacVerify(secret, "importer", await hmacSign(m[1]!, "importer")))) throw new HttpError(401, "bad_importer_token");
+  return d;
+}
+
+route(
+  "POST",
+  "/api/import/check",
+  async (c) => {
+    await requireImporter(c);
+    const b = z.object({ sourceFileIds: z.array(z.string().max(200)).max(200) }).parse(await readJson(c.req));
+    const uid = c.env.OWNER_UID;
+    const known: string[] = [];
+    for (let i = 0; i < b.sourceFileIds.length; i += 30) {
+      const chunk = b.sourceFileIds.slice(i, i + 30);
+      const rows = await c.store.query<PrivateDocument>(COL.privateDocs(uid), { where: [["sourceFileId", "in", chunk]], limit: 30 });
+      known.push(...rows.map((r) => r.sourceFileId!).filter(Boolean));
+    }
+    return json({ known });
+  },
+  "none",
+);
+
+const ImportFile = z.object({
+  sourceFileId: z.string().min(5).max(200),
+  driveFileId: z.string().min(5).max(200),
+  driveUrl: z.string().url().max(500).refine((u) => /^https:\/\/(drive|docs)\.google\.com\//.test(u), "Drive URL"),
+  fileName: z.string().min(1).max(300),
+  mimeType: PrivateDocument.shape.mimeType,
+  sizeBytes: z.number().int().min(1).max(MAX_UPLOAD_BYTES),
+  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  sharedBy: z.string().max(200).nullable().optional(),
+  contentB64: z.string().max(12_000_000).nullable().optional(),
+});
+
+/** Magic-byte check on the first bytes of base64 content (no full decode). */
+function headOk(mime: string, b64: string, size: number): boolean {
+  const head = Uint8Array.from(atob(b64.slice(0, 12)), (ch) => ch.charCodeAt(0));
+  return validateUpload(mime, size, head).ok;
+}
+
+route(
+  "POST",
+  "/api/import/file",
+  async (c) => {
+    const imp = await requireImporter(c);
+    const b = ImportFile.parse(await readJson(c.req, 12_500_000));
+    const uid = c.env.OWNER_UID;
+    if (b.contentB64 && !headOk(b.mimeType, b.contentB64, b.sizeBytes)) throw new HttpError(400, "invalid_upload", "Nội dung tệp không khớp định dạng khai báo");
+    const id = `doc_${b.sha256.slice(0, 24)}`;
+    const existing = await c.store.get<PrivateDocument>(COL.privateDocs(uid), id);
+    if (existing) {
+      // Same content already in the library (e.g. shared twice): remember this source too.
+      if (!existing.data.sourceFileId) await c.store.commit([{ type: "merge", col: COL.privateDocs(uid), id, data: { sourceFileId: b.sourceFileId } }]);
+      return json({ ok: true, duplicate: true, id });
+    }
+    const confidential = CONFIDENTIAL_NAME_RE.test(b.fileName.toUpperCase());
+    const doc: PrivateDocument = {
+      v: SCHEMA_VERSION, id, uid, driveFileId: b.driveFileId, fileName: b.fileName, mimeType: b.mimeType, sizeBytes: b.sizeBytes, sha256: b.sha256,
+      classification: confidential ? "confidential" : "internal", cloudAiAuthorized: !confidential && imp.aiForImported,
+      category: null, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, subject: null, deadline: null,
+      notes: b.sharedBy ? `Được chia sẻ bởi ${b.sharedBy}` : null, extraction: null, uploadState: "stored", ocrState: b.mimeType.startsWith("image/") ? "unavailable" : "not_needed", archived: false,
+      source: "drive_import", driveUrl: b.driveUrl, sourceFileId: b.sourceFileId, sharedBy: b.sharedBy ?? null, aiRequested: false, createdAt: c.now.toISOString(), updatedAt: c.now.toISOString(),
+    };
+    await c.store.commit([
+      { type: "set", col: COL.privateDocs(uid), id, data: doc as unknown as Record<string, unknown> },
+      { type: "merge", col: COL.secrets(uid), id: "importer", data: { lastSeenAt: c.now.toISOString(), imported: imp.imported + 1 } },
+      audit("system", "doc_import", id, `${b.mimeType} ${b.sizeBytes}B ${doc.classification}`, c.now),
+    ]);
+    let ai: { ok: boolean; message: string } = { ok: false, message: "Không gửi nội dung cho AI" };
+    if (b.contentB64) ai = await runDocExtraction(c, uid, doc, { b64: b.contentB64, size: b.sizeBytes });
+    return json({ ok: true, id, classification: doc.classification, ai: { ok: ai.ok, message: ai.message } });
+  },
+  "none",
+);
+
+route(
+  "POST",
+  "/api/import/pending",
+  async (c) => {
+    await requireImporter(c);
+    const rows = await c.store.query<PrivateDocument>(COL.privateDocs(c.env.OWNER_UID), { where: [["aiRequested", "==", true]], limit: 10 });
+    await c.store.commit([{ type: "merge", col: COL.secrets(c.env.OWNER_UID), id: "importer", data: { lastSeenAt: c.now.toISOString() } }]);
+    return json({ items: rows.filter((r) => r.source === "drive_import" && r.driveFileId).map((r) => ({ id: r.id, driveFileId: r.driveFileId })) });
+  },
+  "none",
+);
+
+route(
+  "POST",
+  "/api/import/content",
+  async (c) => {
+    await requireImporter(c);
+    const b = z.object({ id: z.string().max(80), contentB64: z.string().min(8).max(12_000_000) }).parse(await readJson(c.req, 12_500_000));
+    const uid = c.env.OWNER_UID;
+    const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), b.id);
+    if (!cur || cur.data.source !== "drive_import") throw new HttpError(404, "not_found");
+    if (!headOk(cur.data.mimeType, b.contentB64, cur.data.sizeBytes)) throw new HttpError(400, "invalid_upload");
+    const r = await runDocExtraction(c, uid, cur.data, { b64: b.contentB64, size: cur.data.sizeBytes });
+    if (!r.ok) await c.store.commit([{ type: "merge", col: COL.privateDocs(uid), id: b.id, data: { aiRequested: false, notes: `${cur.data.notes ? `${cur.data.notes}\n` : ""}AI: ${r.message}`.slice(0, 4000) } }]);
+    return json({ ok: r.ok, message: r.message });
+  },
+  "none",
+);
 
 route("GET", "/api/docs/:id/download", async (c, p, uid) => {
   const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), p.id!);

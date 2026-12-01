@@ -335,7 +335,7 @@ describe("Google Drive OAuth", () => {
     const store = new MemoryStore();
     const bad = call(store, e, "POST", "/api/docs", { fileName: "x.pdf", mimeType: "application/pdf", sizeBytes: 10, sha256: "a".repeat(64), headB64: btoa("MZ\x90\x00"), classification: "internal" });
     await expect(bad).rejects.toMatchObject({ code: "invalid_upload" });
-    const doc: PrivateDocument = { v: 1, id: "doc1", uid: "owner-1", driveFileId: "f1", fileName: "a.pdf", mimeType: "application/pdf", sizeBytes: 10, sha256: "b".repeat(64), classification: "internal", cloudAiAuthorized: true, category: null, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, subject: null, deadline: null, notes: null, extraction: null, uploadState: "stored", ocrState: "not_needed", archived: false, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() };
+    const doc: PrivateDocument = { v: 1, id: "doc1", uid: "owner-1", driveFileId: "f1", fileName: "a.pdf", mimeType: "application/pdf", sizeBytes: 10, sha256: "b".repeat(64), classification: "internal", cloudAiAuthorized: true, category: null, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, subject: null, deadline: null, notes: null, extraction: null, uploadState: "stored", ocrState: "not_needed", archived: false, source: "upload", driveUrl: null, sourceFileId: null, sharedBy: null, aiRequested: false, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() };
     await store.commit([{ type: "set", col: COL.privateDocs("owner-1"), id: "doc1", data: doc as never }]);
     const r = await (await call(store, e, "PATCH", "/api/docs/doc1", { classification: "confidential" })).json() as PrivateDocument;
     expect(r.cloudAiAuthorized).toBe(false);
@@ -665,5 +665,82 @@ describe("Gemini relay (Apps Script)", () => {
   it("rejects relay URLs that are not an Apps Script web app", async () => {
     const { saveAiSettings } = await import("./gemini");
     await expect(saveAiSettings(new MemoryStore(), env({ TOKEN_ENC_KEY: ENC_KEY }), { relayUrl: "https://evil.example/exec" }, NOW)).rejects.toMatchObject({ code: "bad_relay_url" });
+  });
+});
+
+describe("Drive importer (owner's Apps Script)", () => {
+  const e = env({ GEMINI_ENABLED: "true", GEMINI_API_KEY: "AIzaSyTESTKEY0123456789abcdefghijklmn" });
+  const SECRET = "imp0rtSecretABCDEFGHIJKLMNOPQRS";
+  const PDF_B64 = btoa("%PDF-1.4 test cong van");
+  const file = (over: Record<string, unknown> = {}) => ({
+    sourceFileId: "srcFile123", driveFileId: "copyFile123", driveUrl: "https://drive.google.com/file/d/copyFile123/view",
+    fileName: "CV 123-DHDN ve nop de cuong.pdf", mimeType: "application/pdf", sizeBytes: 22, sha256: "c".repeat(64), sharedBy: "phongdt@dnpu.edu.vn", contentB64: PDF_B64, ...over,
+  });
+  const bearer = (s = SECRET) => ({ Authorization: `Bearer ${s}` });
+  const gemini = () =>
+    mockFetch({
+      "https://generativelanguage.googleapis.com/": () =>
+        new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ kind: "Công văn", group: "Đào tạo và Giảng dạy", topic: "Rà soát đề cương chi tiết học phần", number: "123/ĐHĐN-ĐT", issuer: "Trường ĐH Đồng Nai", subject: "Nộp đề cương chi tiết", issuedDate: "2026-11-20", summary: ["Các khoa nộp đề cương"], deadlines: [{ date: "2026-12-10", task: "Nộp đề cương chi tiết", quote: "nộp trước ngày 10/12/2026" }], recipients: ["Khoa Ngoại ngữ"] }) }] } }] })),
+    });
+  const setup = async (store: MemoryStore, ai = true) => {
+    await call(store, e, "PUT", "/api/import/settings", { secret: SECRET, destFolder: "https://drive.google.com/drive/u/0/folders/1F_HOR9JaRlEi5zOa95aJJxHL3QFN81iK", aiForImported: ai });
+    await call(store, e, "PATCH", "/api/prefs", { acknowledgeAiPrivacy: true });
+    await call(store, e, "PATCH", "/api/prefs", { allowCloudAiForInternal: true });
+  };
+
+  it("rejects calls without the importer secret", async () => {
+    const store = new MemoryStore();
+    await setup(store);
+    await expect(call(store, e, "POST", "/api/import/file", file(), undefined, bearer("wrong-secret-wrong-secret-xx"))).rejects.toMatchObject({ code: "bad_importer_token" });
+    await expect(call(store, e, "POST", "/api/import/check", { sourceFileIds: [] })).rejects.toMatchObject({ code: "bad_importer_token" });
+  });
+
+  it("imports a shared file, classifies it, fills fields and proposes tasks; duplicates are recognised", async () => {
+    const store = new MemoryStore();
+    await setup(store);
+    const s = (await (await call(store, e, "GET", "/api/import/settings")).json()) as { destFolderId: string; configured: boolean };
+    expect(s).toMatchObject({ destFolderId: "1F_HOR9JaRlEi5zOa95aJJxHL3QFN81iK", configured: true });
+    const { f, calls } = gemini();
+    const r = (await (await call(store, e, "POST", "/api/import/file", file(), f, bearer())).json()) as { ok: boolean; id: string; ai: { ok: boolean } };
+    expect(r.ok).toBe(true);
+    expect(r.ai.ok).toBe(true);
+    expect(calls.length).toBe(1);
+    const d = (await store.get<PrivateDocument>(COL.privateDocs("owner-1"), r.id))!.data;
+    expect(d).toMatchObject({ source: "drive_import", classification: "internal", category: "Đào tạo và Giảng dạy", number: "123/ĐHĐN-ĐT", subject: "Nộp đề cương chi tiết", issuedDate: "2026-11-20", year: 2026, driveUrl: expect.stringContaining("drive.google.com") });
+    const tasks = Object.values(store.dump()[COL.tasks("owner-1")]!) as { status: string; dueDate: string }[];
+    expect(tasks).toEqual([expect.objectContaining({ status: "proposed", dueDate: "2026-12-10" })]);
+    const known = (await (await call(store, e, "POST", "/api/import/check", { sourceFileIds: ["srcFile123", "other"] }, undefined, bearer())).json()) as { known: string[] };
+    expect(known.known).toEqual(["srcFile123"]);
+    const again = (await (await call(store, e, "POST", "/api/import/file", file({ sourceFileId: "srcFile999" }), f, bearer())).json()) as { duplicate: boolean };
+    expect(again.duplicate).toBe(true);
+    expect(calls.length).toBe(1);
+  });
+
+  it("files marked MẬT are confidential and never reach AI", async () => {
+    const store = new MemoryStore();
+    await setup(store);
+    const { f, calls } = gemini();
+    const r = (await (await call(store, e, "POST", "/api/import/file", file({ fileName: "Van ban MẬT so 5.pdf", sha256: "d".repeat(64) }), f, bearer())).json()) as { classification: string; ai: { ok: boolean } };
+    expect(r.classification).toBe("confidential");
+    expect(r.ai.ok).toBe(false);
+    expect(calls.length).toBe(0);
+  });
+
+  it("without the import authorisation, AI waits; asking for it queues a resend that the script fulfils", async () => {
+    const store = new MemoryStore();
+    await setup(store, false);
+    const { f, calls } = gemini();
+    const r = (await (await call(store, e, "POST", "/api/import/file", file(), f, bearer())).json()) as { id: string; ai: { ok: boolean } };
+    expect(r.ai.ok).toBe(false);
+    expect(calls.length).toBe(0);
+    await call(store, e, "PATCH", `/api/docs/${r.id}`, { cloudAiAuthorized: true });
+    const q = (await (await call(store, e, "POST", `/api/docs/${r.id}/analyze`, {})).json()) as { queued: boolean };
+    expect(q.queued).toBe(true);
+    const pend = (await (await call(store, e, "POST", "/api/import/pending", {}, undefined, bearer())).json()) as { items: { id: string; driveFileId: string }[] };
+    expect(pend.items).toEqual([{ id: r.id, driveFileId: "copyFile123" }]);
+    const done = (await (await call(store, e, "POST", "/api/import/content", { id: r.id, contentB64: PDF_B64 }, f, bearer())).json()) as { ok: boolean };
+    expect(done.ok).toBe(true);
+    expect(calls.length).toBe(1);
+    expect(((await (await call(store, e, "POST", "/api/import/pending", {}, undefined, bearer())).json()) as { items: unknown[] }).items).toEqual([]);
   });
 });

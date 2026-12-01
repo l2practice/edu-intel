@@ -582,20 +582,22 @@ Dòng nêu ngày, số liệu, yêu cầu: quote là câu trích NGUYÊN VĂN t�
  * cloudAiDecision() first. Output is stored as suggestions (quoteCheck "not_verifiable_file");
  * deadlines become proposed tasks only.
  */
-export async function extractDocument(store: DocStore, env: Env, d: PrivateDocument, bytes: Uint8Array, opts: { now: Date; fetchImpl?: typeof fetch }): Promise<{ ok: true; extraction: NonNullable<PrivateDocument["extraction"]> } | { ok: false; message: string }> {
+export async function extractDocument(store: DocStore, env: Env, d: PrivateDocument, content: Uint8Array | { b64: string; size: number }, opts: { now: Date; fetchImpl?: typeof fetch }): Promise<{ ok: true; extraction: NonNullable<PrivateDocument["extraction"]> } | { ok: false; message: string }> {
   if (d.classification === "confidential") return { ok: false, message: "Tài liệu Mật không được gửi tới AI" }; // defence in depth
   const cfg = await resolveAi(store, env);
   if (!cfg.ok) return { ok: false, message: cfg.reason };
-  if (bytes.byteLength > 15 * 1024 * 1024) return { ok: false, message: "Tệp lớn hơn 15 MB" };
+  // Imports arrive already base64-encoded: pass them through without decoding (CPU budget).
+  const size = content instanceof Uint8Array ? content.byteLength : content.size;
+  if (size > 15 * 1024 * 1024) return { ok: false, message: "Tệp lớn hơn 15 MB" };
   const policy = quotaPolicy(env);
-  const est = Math.max(3000, Math.round(bytes.byteLength / 150));
+  const est = Math.max(3000, Math.round(size / 150));
   const { cur } = await loadCounter(store, policy, opts.now);
   const decision = canSpend(cur?.data ?? null, policy, est, opts.now);
   if (!decision.ok) return { ok: false, message: `Dừng để giữ hạn mức (${decision.reason})` };
   await recordUsage(store, policy, opts.now, { calls: 1, estInputTokens: est });
   const r = await geminiCall(cfg, opts.fetchImpl ?? fetch, `models/${encodeURIComponent(cfg.model)}:generateContent`, JSON.stringify({
       systemInstruction: { parts: [{ text: DOC_SYSTEM_INSTRUCTION }] },
-      contents: [{ role: "user", parts: [{ inlineData: { mimeType: d.mimeType, data: toBase64(bytes) } }, { text: `Trích xuất thông tin công văn trong tệp "${d.fileName.replace(/["<>]/g, "")}". Trả JSON theo schema.` }] }],
+      contents: [{ role: "user", parts: [{ inlineData: { mimeType: d.mimeType, data: content instanceof Uint8Array ? toBase64(content) : content.b64 } }, { text: `Trích xuất thông tin công văn trong tệp "${d.fileName.replace(/["<>]/g, "")}". Trả JSON theo schema.` }] }],
       generationConfig: { responseMimeType: "application/json", responseSchema: docExtractionSchema(), temperature: 0.1, maxOutputTokens: 8192 },
     }));
   if (r.status === 429) {
@@ -627,6 +629,9 @@ export async function extractDocument(store: DocStore, env: Env, d: PrivateDocum
       quoteCheck: "not_verifiable_file",
       fields: { number: o.number ?? null, issuer: o.issuer ?? null, signatory: o.signatory ?? null, issuedDate: dateOk(o.issuedDate), subject: o.subject ?? null },
       summary: o.summary,
+      kind: o.kind ?? null,
+      group: o.group ?? null,
+      topic: o.topic ?? null,
       deadlines,
       recipients: o.recipients,
     },

@@ -138,8 +138,8 @@ export function Shell({ children, user, onSignOut }: { children: ReactNode; user
       </a>
       {mode === "demo" && (
         <div role="status" className="sticky top-0 z-40 h-7 truncate bg-warn px-4 py-1.5 text-center text-xs font-semibold leading-4 text-white">
-          <span className="md:hidden">DEMO · dữ liệu mẫu 29/11/2026 · không đồng bộ</span>
-          <span className="hidden md:inline">CHẾ ĐỘ DEMO — dữ liệu mẫu thu thập thật ngày 29/11/2026, chạy cục bộ, không đồng bộ, không lưu. AI chỉ chạy khi bạn nhập API key (giữ trong bộ nhớ tab).</span>
+          <span className="block truncate md:hidden">DEMO · dữ liệu mẫu 29/11/2026 · không đồng bộ</span>
+          <span className="hidden truncate md:block">CHẾ ĐỘ DEMO — dữ liệu mẫu thu thập thật ngày 29/11/2026, chạy cục bộ, không đồng bộ, không lưu. AI chỉ chạy khi bạn nhập API key (giữ trong bộ nhớ tab).</span>
         </div>
       )}
       {/* Desktop sidebar */}
