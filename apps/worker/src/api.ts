@@ -61,7 +61,11 @@ import { safeFetchPdf } from "./fetcher";
 import { HttpError, json, readJson } from "./http";
 import { emptyState } from "./ingest";
 import { adapterSupported, loadPrefs, loadSources, processSource, ruleFromPrefs, snapshotInvalidateOp, snapshotOps, sourceSync } from "./scheduler";
+import { memo } from "./memo";
 import { COL, type DocStore, type WriteOp } from "./store/types";
+
+/** Shared, stale-tolerant reads are reused for 3 minutes within a warm isolate (see memo.ts). */
+const MEMO_MS = 3 * 60_000;
 
 export interface Ctx {
   req: Request;
@@ -120,7 +124,10 @@ const SCOPE_FILTERS: Record<string, (s: Source) => boolean> = {
   sources: () => true,
 };
 
-async function scopeStatuses(c: Ctx): Promise<Record<string, SyncStatus>> {
+function scopeStatuses(c: Ctx): Promise<Record<string, SyncStatus>> {
+  return memo(c.store, "status", MEMO_MS, () => scopeStatusesFresh(c));
+}
+async function scopeStatusesFresh(c: Ctx): Promise<Record<string, SyncStatus>> {
   const { sources, states } = await loadSources(c.store, c.now);
   const enabled = sources.filter((s) => s.enabled && adapterSupported(s));
   const out: Record<string, SyncStatus> = {};
@@ -154,8 +161,8 @@ route("GET", "/api/glance", async (c, _p, uid) => {
   const win = c.url.searchParams.get("window") ?? "24h";
   const since = win === "today" ? new Date(Date.parse(`${vnDateOf(c.now)}T00:00:00+07:00`)).toISOString() : new Date(c.now.getTime() - (WINDOWS[win] ?? 24) * 3_600_000).toISOString();
   const prefs = await loadPrefs(c.store, uid);
-  const recent = await c.store.query<Item>(COL.items, { where: [["collectedAt", ">=", since]], orderBy: [{ field: "collectedAt", dir: "desc" }], limit: 100 });
-  const reads = await c.store.getMany<ReadState>(COL.readStates(uid), recent.map((i) => i.id));
+  const recent = await memo(c.store, `recent:${win}`, MEMO_MS, () => c.store.query<Item>(COL.items, { where: [["collectedAt", ">=", since]], orderBy: [{ field: "collectedAt", dir: "desc" }], limit: 100 }));
+  const reads = await loadReadIndex(c, uid);
   const nowMs = c.now.getTime();
   const visible = recent.filter((i) => {
     if (i.kind !== "legal" && tooOld(i.publishedAt, c.now)) return false;
@@ -165,13 +172,15 @@ route("GET", "/api/glance", async (c, _p, uid) => {
   const newSince = prefs.lastGlanceVisitAt ? visible.filter((i) => i.collectedAt > prefs.lastGlanceVisitAt!) : visible;
   const unread = visible.filter((i) => !reads.get(i.id)?.readAt);
   const today = vnDateOf(c.now);
-  const upcoming = await c.store.query<LegalEvent>(COL.legalEvents, { where: [["date", ">=", today], ["date", "<=", addDays(today, 90)]], orderBy: [{ field: "date" }], limit: 40 });
-  const evItems = await c.store.getMany<Item>(COL.items, upcoming.map((e) => e.itemId));
+  const { upcoming, evItems } = await memo(c.store, `upcoming:${today}`, MEMO_MS, async () => {
+    const upcoming = await c.store.query<LegalEvent>(COL.legalEvents, { where: [["date", ">=", today], ["date", "<=", addDays(today, 90)]], orderBy: [{ field: "date" }], limit: 40 });
+    return { upcoming, evItems: await c.store.getMany<Item>(COL.items, upcoming.map((e) => e.itemId)) };
+  });
   const upcomingOut = upcoming
     .filter((e) => e.type !== "issued" && e.type !== "published")
     .map((e) => ({ ...e, itemTitle: evItems.get(e.itemId)?.title ?? null, number: evItems.get(e.itemId)?.legal?.identity.number ?? null }));
   const urgent = upcomingOut.filter((e) => e.date <= addDays(today, 7));
-  const briefing = await buildBriefing(c, visible.slice(0, 40));
+  const briefing = await memo(c.store, `brief:${win}`, MEMO_MS, () => buildBriefing(c, visible.slice(0, 40)));
   return json({
     asOf: c.now.toISOString(),
     window: win,
@@ -179,7 +188,7 @@ route("GET", "/api/glance", async (c, _p, uid) => {
     lastVisitAt: prefs.lastGlanceVisitAt,
     counts: { newSinceVisit: newSince.length, unread: unread.length, inWindow: visible.length, urgent: urgent.length },
     newSinceVisit: byPublished(newSince).slice(0, 30).map((i) => withRead(i, reads.get(i.id))),
-    byRegion: await regionLists(c, since),
+    byRegion: await memo(c.store, `region:${win}`, MEMO_MS, () => regionLists(c, since)),
     urgent,
     upcoming: upcomingOut.slice(0, 20),
     briefing,
@@ -196,9 +205,9 @@ function byPublished<T extends Item>(xs: T[]): T[] {
 async function regionLists(c: Ctx, since: string) {
   const order = [{ field: "collectedAt", dir: "desc" as const }, { field: "id", dir: "desc" as const }];
   const [nat, dn, uni] = await Promise.all([
-    c.store.query<Item>(COL.items, { where: [["region", "==", "national"]], orderBy: order, limit: 60 }),
-    c.store.query<Item>(COL.items, { where: [["region", "==", "dong_nai"]], orderBy: order, limit: 60 }),
-    c.store.query<Item>(COL.items, { where: [["kind", "==", "university_notice"]], orderBy: order, limit: 80 }),
+    c.store.query<Item>(COL.items, { where: [["region", "==", "national"]], orderBy: order, limit: 35 }),
+    c.store.query<Item>(COL.items, { where: [["region", "==", "dong_nai"]], orderBy: order, limit: 30 }),
+    c.store.query<Item>(COL.items, { where: [["kind", "==", "university_notice"]], orderBy: order, limit: 40 }),
   ]);
   const pick = (xs: Item[], f: (i: Item) => boolean) =>
     byPublished(xs.filter((i) => f(i) && !tooOld(i.publishedAt, c.now) && (i.publishedAt ?? i.collectedAt) >= since)).slice(0, 10);
@@ -219,6 +228,41 @@ route("POST", "/api/glance/visit", async (c, _p, uid) => {
   await c.store.commit([{ type: "set", col: COL.prefs(uid), id: "preferences", data: { ...prefs, lastGlanceVisitAt: b.asOf } }]);
   return json({ lastGlanceVisitAt: b.asOf });
 });
+
+/**
+ * Read/saved/pinned/snoozed for ALL items in ONE document (users/<uid>/meta/readIndex) instead of
+ * one read per item per list view. The readStates collection stays the source of truth (and
+ * serves /api/saved); every writer also writes the index entry. Built once from the collection
+ * when missing.
+ */
+const RI_KEY = /^[A-Za-z0-9_-]{1,120}$/;
+const riField = (id: string) => `r_${id}`;
+function readIndexOps(uid: string, states: ReadState[]): WriteOp[] {
+  const data: Record<string, unknown> = {};
+  for (const r of states) if (RI_KEY.test(r.itemId)) data[riField(r.itemId)] = JSON.stringify([r.readAt, r.saved, r.pinned, r.snoozedUntil]);
+  return Object.keys(data).length ? [{ type: "merge", col: COL.prefs(uid), id: "readIndex", data }] : [];
+}
+async function loadReadIndex(c: Ctx, uid: string): Promise<{ get(id: string): ReadState | undefined }> {
+  const doc = (await c.store.get<Record<string, unknown>>(COL.prefs(uid), "readIndex"))?.data;
+  const map = new Map<string, ReadState>();
+  if (doc && doc.builtAt) {
+    for (const [k, v] of Object.entries(doc)) {
+      if (!k.startsWith("r_") || typeof v !== "string") continue;
+      try {
+        const [readAt, saved, pinned, snoozedUntil] = JSON.parse(v) as [string | null, boolean, boolean, string | null];
+        const itemId = k.slice(2);
+        map.set(itemId, { uid, itemId, readAt, saved, pinned, snoozedUntil });
+      } catch {
+        /* skip a corrupt entry */
+      }
+    }
+  } else {
+    const all = await c.store.query<ReadState>(COL.readStates(uid), { limit: 5000 });
+    for (const r of all) map.set(r.itemId, r);
+    await c.store.commit([{ type: "set", col: COL.prefs(uid), id: "readIndex", data: { builtAt: c.now.toISOString() } }, ...readIndexOps(uid, all)]);
+  }
+  return map;
+}
 
 function withRead(i: Item, r: ReadState | undefined) {
   return { ...i, read: !!r?.readAt, saved: !!r?.saved, pinned: !!r?.pinned, snoozedUntil: r?.snoozedUntil ?? null };
@@ -266,7 +310,9 @@ route("GET", "/api/items", async (c, _p, uid) => {
     const region = sp.get("region");
     if (region) where.push(["region", "==", region]);
     // A keyword search scans a bounded window of recent items (not just one page), then ranks.
-    rows = await c.store.query<Item>(COL.items, { where, orderBy: order, limit: sp.get("q") ? 500 : limit + 1, startAfter: sp.get("q") ? undefined : startAfter });
+    rows = sp.get("q")
+      ? await memo(c.store, `corpus:${JSON.stringify(where)}`, 10 * 60_000, () => c.store.query<Item>(COL.items, { where, orderBy: order, limit: 500 }))
+      : await c.store.query<Item>(COL.items, { where, orderBy: order, limit: limit + 1, startAfter });
   }
   const q = sp.get("q");
   // News/notices older than a year are hidden (legal documents stay: their effect may still run).
@@ -275,7 +321,7 @@ route("GET", "/api/items", async (c, _p, uid) => {
   const page = q
     ? keywordRank(q, scoped.map((i) => ({ ...i, text: `${i.excerpt ?? ""} ${i.legal?.identity.number ?? ""}` })), limit)
     : scoped.slice(0, limit);
-  const reads = await c.store.getMany<ReadState>(COL.readStates(uid), page.map((i) => i.id));
+  const reads = await loadReadIndex(c, uid);
   // Policy signal computed on read so older items benefit from rule updates.
   let out = page.map((i) => ({ ...withRead(i, reads.get(i.id)), policy: policySignal(i.title, i.excerpt) }));
   if (sp.get("unread") === "1") out = out.filter((i) => !i.read);
@@ -307,7 +353,7 @@ route("POST", "/api/items/:id/state", async (c, p, uid) => {
     pinned: b.pinned ?? cur.pinned,
     snoozedUntil: b.snoozedUntil === undefined ? cur.snoozedUntil : b.snoozedUntil,
   };
-  await c.store.commit([{ type: "set", col: COL.readStates(uid), id: p.id!, data: next as unknown as Record<string, unknown> }]);
+  await c.store.commit([{ type: "set", col: COL.readStates(uid), id: p.id!, data: next as unknown as Record<string, unknown> }, ...readIndexOps(uid, [next])]);
   return json(next);
 });
 
@@ -315,8 +361,9 @@ route("POST", "/api/items/:id/state", async (c, p, uid) => {
 route("POST", "/api/items/mark-read", async (c, _p, uid) => {
   const b = z.object({ ids: z.array(z.string().max(80)).min(1).max(200) }).parse(await readJson(c.req));
   const cur = await c.store.getMany<ReadState>(COL.readStates(uid), b.ids);
-  const ops: WriteOp[] = b.ids.filter((id) => !cur.get(id)?.readAt).map((id) => ({ type: "set", col: COL.readStates(uid), id, data: { uid, itemId: id, saved: false, pinned: false, snoozedUntil: null, ...cur.get(id), readAt: c.now.toISOString() } }));
-  if (ops.length) await c.store.commit(ops);
+  const marked: ReadState[] = b.ids.filter((id) => !cur.get(id)?.readAt).map((id) => ({ uid, itemId: id, saved: false, pinned: false, snoozedUntil: null, ...cur.get(id), readAt: c.now.toISOString() }));
+  const ops: WriteOp[] = marked.map((r) => ({ type: "set", col: COL.readStates(uid), id: r.itemId, data: r as unknown as Record<string, unknown> }));
+  if (ops.length) await c.store.commit([...ops, ...readIndexOps(uid, marked)]);
   return json({ marked: ops.length });
 });
 
