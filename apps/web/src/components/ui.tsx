@@ -76,7 +76,7 @@ export function useOnline() {
 }
 
 export function useStatus() {
-  return useQuery({ queryKey: ["status"], queryFn: () => get<{ asOf: string; scopes: Record<string, SyncStatusT> }>("/api/status"), refetchInterval: 120_000 });
+  return useQuery({ queryKey: ["status"], queryFn: () => get<{ asOf: string; scopes: Record<string, SyncStatusT> }>("/api/status") });
 }
 
 function TimeRow({ label, value, now, future }: { label: string; value: string | null; now: Date; future?: boolean }) {

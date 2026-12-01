@@ -1,4 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
+import { PERSIST_MAX_AGE, persister, shouldPersist } from "./lib/persist";
 import { LogIn, PlayCircle, ShieldCheck } from "lucide-react";
 import { useEffect, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
@@ -18,9 +20,11 @@ import { AssistantPage, ChangesPage, DashboardPage, NotificationsPage, TasksPage
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      // Firestore free tier = 50k reads/day: keep data 5 min and don't refetch on every tab focus
-      // (the owner switches windows a lot). The ↻ button on each page forces a refresh.
-      staleTime: 5 * 60_000,
+      // Firestore free tier = 50k reads/day. Owner's choice: reuse loaded data (kept on this device,
+      // see lib/persist.ts) for 1 hour; no refetch on tab focus. ↻ on each page forces a refresh,
+      // and the owner's own actions (read, save, scan…) update or invalidate what they change.
+      staleTime: 60 * 60_000,
+      gcTime: PERSIST_MAX_AGE, // must be ≥ the persisted cache age
       retry: (n, e) => !(e instanceof ApiError && ([401, 403, 404].includes(e.status) || e.code === "firestore_quota")) && n < 2,
       refetchOnWindowFocus: false,
     },
@@ -158,7 +162,7 @@ export function App() {
     );
 
   return (
-    <QueryClientProvider client={queryClient}>
+    <CacheProvider demo={phase.demo}>
       <BrowserRouter basename={import.meta.env.BASE_URL.replace(/\/$/, "") || "/"}>
         <Shell user={phase.user} onSignOut={phase.demo ? exitDemo : signOut}>
           <Routes>
@@ -191,7 +195,7 @@ export function App() {
           </Routes>
         </Shell>
       </BrowserRouter>
-    </QueryClientProvider>
+    </CacheProvider>
   );
 }
 
@@ -219,5 +223,15 @@ function SetupScreen({ onDemo }: { onDemo: () => void }) {
         <Button variant="primary" className="mt-3" onClick={onDemo}><PlayCircle size={16} aria-hidden /> Mở chế độ DEMO</Button>
       </Card>
     </Centered>
+  );
+}
+
+/** Live mode keeps loaded data on this device (see lib/persist.ts); DEMO never persists. */
+function CacheProvider({ demo, children }: { demo: boolean; children: React.ReactNode }) {
+  if (demo || !persister) return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+  return (
+    <PersistQueryClientProvider client={queryClient} persistOptions={{ persister, maxAge: PERSIST_MAX_AGE, buster: import.meta.env.VITE_BUILD_ID ?? "1", dehydrateOptions: { shouldDehydrateQuery: shouldPersist } }}>
+      {children}
+    </PersistQueryClientProvider>
   );
 }
