@@ -64,9 +64,52 @@ export function ruleFromPrefs(uid: string, prefs: Preferences): ReminderRule {
   };
 }
 
-export async function loadSources(store: DocStore): Promise<{ sources: Source[]; states: Map<string, SourceState> }> {
+/**
+ * Sources + their states, read from ONE snapshot document (system/sourcesSnapshot) instead of
+ * ~2 reads per source. Every writer of a source or a state also writes its entry into the
+ * snapshot (snapshotOps); entries are JSON strings so a merge replaces them wholesale. The
+ * snapshot is rebuilt from the collections when missing or older than 6 h (self-healing if a
+ * writer was missed). This keeps the free Firestore quota (50k reads/day) for real work.
+ */
+export const SNAPSHOT_ID = "sourcesSnapshot";
+const SNAPSHOT_MAX_AGE_MS = 6 * 3_600_000;
+const SNAP_KEY = /^[A-Za-z0-9_]{1,80}$/;
+
+export function snapshotOps(sources: Source[] = [], states: SourceState[] = []): WriteOp[] {
+  const data: Record<string, unknown> = {};
+  for (const s of sources) if (SNAP_KEY.test(s.id)) data[`src_${s.id}`] = JSON.stringify(s);
+  for (const st of states) if (SNAP_KEY.test(st.sourceId)) data[`st_${st.sourceId}`] = JSON.stringify(st);
+  return Object.keys(data).length ? [{ type: "merge", col: COL.system, id: SNAPSHOT_ID, data }] : [];
+}
+
+/** Force a rebuild on the next read (e.g. after seeding many sources). */
+export const snapshotInvalidateOp = (): WriteOp => ({ type: "delete", col: COL.system, id: SNAPSHOT_ID });
+
+export async function loadSources(store: DocStore, now: Date = new Date()): Promise<{ sources: Source[]; states: Map<string, SourceState> }> {
+  const snap = (await store.get<Record<string, unknown>>(COL.system, SNAPSHOT_ID))?.data;
+  if (snap && typeof snap.builtAt === "string" && now.getTime() - Date.parse(snap.builtAt) < SNAPSHOT_MAX_AGE_MS) {
+    const sources: Source[] = [];
+    const states = new Map<string, SourceState>();
+    for (const [k, v] of Object.entries(snap)) {
+      if (typeof v !== "string") continue;
+      try {
+        if (k.startsWith("src_")) sources.push(JSON.parse(v) as Source);
+        else if (k.startsWith("st_")) {
+          const st = JSON.parse(v) as SourceState;
+          states.set(st.sourceId, st);
+        }
+      } catch {
+        /* a corrupt entry is skipped; the next rebuild fixes it */
+      }
+    }
+    if (sources.length) return { sources, states };
+  }
   const sources = await store.query<Source>(COL.sources, { limit: 200 });
   const states = await store.getMany<SourceState>(COL.sourceState, sources.map((s) => s.id));
+  const data: Record<string, unknown> = { builtAt: now.toISOString() };
+  for (const s of sources) if (SNAP_KEY.test(s.id)) data[`src_${s.id}`] = JSON.stringify(s);
+  for (const st of states.values()) if (SNAP_KEY.test(st.sourceId)) data[`st_${st.sourceId}`] = JSON.stringify(st);
+  await store.commit([{ type: "set", col: COL.system, id: SNAPSHOT_ID, data }]);
   return { sources, states };
 }
 
@@ -100,6 +143,7 @@ export async function processSource(store: DocStore, env: Env, source: Source, s
     { type: "set", col: COL.sourceChecks, id: out.check.id.replace(/[^A-Za-z0-9_-]/g, "-"), data: out.check as unknown as Record<string, unknown> },
   ];
   if (verification !== source.verification) ops.push({ type: "merge", col: COL.sources, id: source.id, data: { verification } });
+  ops.push(...snapshotOps(verification !== source.verification ? [{ ...source, verification }] : [], [{ ...out.state, lease: null }]));
   await store.commit(ops);
   return out;
 }
@@ -166,7 +210,7 @@ export async function cronTick(store: DocStore, env: Env, now: Date, fetchImpl?:
   if (!(await acquireLease(store, "scheduler", holder, 4 * 60_000, now))) return report;
   report.leased = true;
   try {
-    const { sources, states } = await loadSources(store);
+    const { sources, states } = await loadSources(store, now);
     const batch = intVar(env.SCHEDULER_BATCH, 1, 1, 6);
     for (const s of pickDue(sources, states, now, batch)) {
       const out = await processSource(store, env, s, states.get(s.id), now, "worker_cron", undefined, fetchImpl);

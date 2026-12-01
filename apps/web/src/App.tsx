@@ -18,9 +18,11 @@ import { AssistantPage, ChangesPage, DashboardPage, NotificationsPage, TasksPage
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 60_000,
-      retry: (n, e) => !(e instanceof ApiError && [401, 403, 404].includes(e.status)) && n < 2,
-      refetchOnWindowFocus: true,
+      // Firestore free tier = 50k reads/day: keep data 5 min and don't refetch on every tab focus
+      // (the owner switches windows a lot). The ↻ button on each page forces a refresh.
+      staleTime: 5 * 60_000,
+      retry: (n, e) => !(e instanceof ApiError && ([401, 403, 404].includes(e.status) || e.code === "firestore_quota")) && n < 2,
+      refetchOnWindowFocus: false,
     },
   },
 });
