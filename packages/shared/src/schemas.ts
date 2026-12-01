@@ -365,6 +365,11 @@ export const PrivateDocument = z.object({
       quoteCheck: z.literal("not_verifiable_file"),
       fields: z.object({ number: z.string().nullable(), issuer: z.string().nullable(), signatory: z.string().nullable(), issuedDate: nDate, subject: z.string().nullable() }),
       summary: z.array(z.string()),
+      /** Loại văn bản (công văn, thông báo, kế hoạch…) as read by AI. */
+      kind: z.string().nullable().optional(),
+      /** Owner's DNU taxonomy group and topic (dnuGroups.ts). */
+      group: z.string().nullable().optional(),
+      topic: z.string().nullable().optional(),
       deadlines: z.array(z.object({ date: dateOnly, task: z.string(), quote: z.string().nullable() })),
       recipients: z.array(z.string()),
     })
@@ -373,6 +378,15 @@ export const PrivateDocument = z.object({
   uploadState: z.enum(["pending", "uploading", "stored", "failed"]),
   ocrState: z.enum(["not_needed", "unavailable", "pending", "done", "failed"]),
   archived: z.boolean(),
+  /** "upload" (owner uploaded in the app) or "drive_import" (owner's Apps Script copied a file shared with them). */
+  source: z.enum(["upload", "drive_import"]).default("upload"),
+  /** Drive link of the owner's copy (imports are opened on Drive, not proxied by the Worker). */
+  driveUrl: z.string().url().nullable().default(null),
+  /** Original shared file and who shared it (imports only). */
+  sourceFileId: z.string().max(200).nullable().default(null),
+  sharedBy: z.string().max(200).nullable().default(null),
+  /** Owner asked for AI on an import whose content the Worker does not hold; the script resends it. */
+  aiRequested: z.boolean().default(false),
   createdAt: instant,
   updatedAt: instant,
 });

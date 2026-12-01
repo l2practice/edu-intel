@@ -73,3 +73,13 @@ describe("Brief (At a Glance) analysis", () => {
     expect(t).toContain("Bộ GD&ĐT công bố dự thảo");
   });
 });
+
+describe("DNU taxonomy in document extraction", () => {
+  it("keeps known topics, derives the group from the topic, drops invented ones", async () => {
+    const { coerceDocExtraction } = await import("./ai");
+    const a = coerceDocExtraction({ kind: "Thông báo", topic: "Lịch thi và phân công coi thi", group: "Nhóm bịa", summary: [], deadlines: [] });
+    expect(a).toMatchObject({ kind: "Thông báo", topic: "Lịch thi và phân công coi thi", group: "Khảo thí và Đảm bảo chất lượng" });
+    const b = coerceDocExtraction({ topic: "Loại bịa", group: "Thi đua và Khen thưởng", summary: [], deadlines: [] });
+    expect(b).toMatchObject({ topic: null, group: "Thi đua và Khen thưởng" });
+  });
+});
