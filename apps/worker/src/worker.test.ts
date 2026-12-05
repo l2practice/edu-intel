@@ -741,31 +741,63 @@ describe("Drive importer (owner's Apps Script)", () => {
     await expect(call(store, e, "POST", "/api/import/scan", { url: "https://example.com/x" }, f)).rejects.toMatchObject({ code: "bad_link" });
   });
 
-  it("message: pasting the Khoa's Zalo message scans the link and writes one Sheet row per document", async () => {
+  it("message: plan → copy → AI → file → finish, each a short request; one Sheet row per document", async () => {
     const store = new MemoryStore();
     await setup(store);
     const SCRIPT = "https://script.google.com/macros/s/AKfycbxMESSAGEMESSAGEMESSAGE12345/exec";
     await call(store, e, "PUT", "/api/import/settings", { scriptUrl: SCRIPT });
-    const { f: gem } = gemini();
-    // The scan imports one file of the folder (its name carries number 2319).
-    await call(store, e, "POST", "/api/import/file", file({ fileName: "CV 2319 trien khai danh gia.pdf" }), gem, bearer());
+    const { f: gem, calls } = gemini();
+    const seen: string[] = [];
     const sheets: { columns: string[]; rows: unknown[][] }[] = [];
     const { f } = mockFetch({
       [SCRIPT]: async (req) => {
-        const b = (await req.json()) as { action: string; columns: string[]; rows: unknown[][] };
-        if (b.action === "scan") return new Response(JSON.stringify({ ok: true, title: "VB ĐẾN 01.12.2026", found: 11, imported: [], duplicates: 1 }));
+        const b = (await req.json()) as { action: string; id?: string; columns: string[]; rows: unknown[][]; items: { id: string }[]; copyId?: string; group?: string };
+        seen.push(b.action);
+        if (b.action === "list") return new Response(JSON.stringify({ ok: true, title: "VB ĐẾN 01.12.2026", files: [{ id: "srcFile2319xx", name: "CV 2319 trien khai danh gia.pdf", size: 100, known: false }, { id: "srcOldOld0001", name: "old.pdf", size: 9, known: true }], skipped: ["a.zip"] }));
+        if (b.action === "copy") {
+          // The real script copies the file and registers it without content.
+          const r = (await (await call(store, e, "POST", "/api/import/file", file({ fileName: "CV 2319 trien khai danh gia.pdf", sourceFileId: b.id, contentB64: null }), gem, bearer())).json()) as { id: string };
+          return new Response(JSON.stringify({ ok: true, name: "CV 2319 trien khai danh gia.pdf", docId: r.id, copyId: "copy123", duplicate: false }));
+        }
+        if (b.action === "resend") {
+          await call(store, e, "POST", "/api/import/content", { id: b.items[0]!.id, contentB64: PDF_B64 }, gem, bearer());
+          return new Response(JSON.stringify({ ok: true, resent: 1, messages: [] }));
+        }
+        if (b.action === "file") return new Response(JSON.stringify({ ok: true, moved: true, group: b.group }));
         sheets.push(b);
         return new Response(JSON.stringify({ ok: true, sheetUrl: "https://docs.google.com/spreadsheets/d/SHEET123/edit", added: b.rows.length, skipped: 0 }));
       },
     });
     const text = `Kính gửi quý thầy cô:\n1. Quyết định số 2311 V/v ban hành Quy chế đánh giá, xếp loại chất lượng viên chức.\n2. Công văn số 2319 V/v triển khai thực hiện đánh giá, xếp loại viên chức năm 2026.\n3. Công văn số 2269 V/v dời lịch thi kết thúc học phần Học kỳ 1.\nQuý thầy cô xem văn bản tại link: https://drive.google.com/drive/folders/1cn4xQXSpz9EdyOLMsklBMyQUS0tjLx_L?usp=sharing\nVB ĐẾN 01.12.2026 - Google Drive`;
-    const r = (await (await call(store, e, "POST", "/api/import/message", { text }, f)).json()) as { rows: { number: string; group: string; fileUrl: string | null; classifiedBy: string }[]; sheet: { sheetUrl: string } };
+    const plan = (await (await call(store, e, "POST", "/api/import/plan", { text }, f)).json()) as { rows: number; files: { id: string; known: boolean }[]; links: { title: string; skipped: string[] }[] };
+    expect(plan.rows).toBe(3);
+    expect(plan.files.filter((x) => !x.known).map((x) => x.id)).toEqual(["srcFile2319xx"]);
+    expect(plan.links[0]).toMatchObject({ title: "VB ĐẾN 01.12.2026", skipped: ["a.zip"] });
+    const copy = (await (await call(store, e, "POST", "/api/import/step", { action: "copy", fileId: "srcFile2319xx" }, f)).json()) as { ok: boolean; docId: string };
+    expect(copy.ok).toBe(true);
+    expect(calls.length).toBe(0); // copying does not send content to AI
+    const ai = (await (await call(store, e, "POST", "/api/import/step", { action: "analyze", docId: copy.docId }, f)).json()) as { ok: boolean; group: string };
+    expect(ai).toMatchObject({ ok: true, group: "Đào tạo và Giảng dạy" });
+    expect(calls.length).toBe(1);
+    const moved = (await (await call(store, e, "POST", "/api/import/step", { action: "file", docId: copy.docId }, f)).json()) as { moved: boolean };
+    expect(moved.moved).toBe(true);
+    const r = (await (await call(store, e, "POST", "/api/import/finish", { text }, f)).json()) as { rows: { number: string; group: string; fileUrl: string | null; classifiedBy: string }[]; sheet: { sheetUrl: string } };
+    expect(seen).toEqual(["list", "copy", "resend", "file", "sheet"]);
     expect(r.rows.map((x) => x.number)).toEqual(["2311", "2319", "2269"]);
-    expect(r.rows[1]).toMatchObject({ group: "Đào tạo và Giảng dạy", classifiedBy: "file", fileUrl: expect.stringContaining("drive.google.com") }); // from the file's AI reading
+    expect(r.rows[1]).toMatchObject({ group: "Đào tạo và Giảng dạy", classifiedBy: "file", fileUrl: expect.stringContaining("drive.google.com") });
     expect(r.rows[2]).toMatchObject({ group: "Khảo thí và Đảm bảo chất lượng" });
     expect(sheets[0]!.columns[0]).toBe("Ngày nhận");
     expect(sheets[0]!.rows[0]!.slice(0, 3)).toEqual(["01/12/2026", "Quyết định", "2311"]);
     expect(((await (await call(store, e, "GET", "/api/import/settings")).json()) as { sheetUrl: string }).sheetUrl).toContain("SHEET123");
+  });
+
+  it("plan: an outdated Apps Script (no step actions) gets a clear re-deploy instruction", async () => {
+    const store = new MemoryStore();
+    await setup(store);
+    const SCRIPT = "https://script.google.com/macros/s/AKfycbxOLDOLDOLDOLDOLDOLD12345/exec";
+    await call(store, e, "PUT", "/api/import/settings", { scriptUrl: SCRIPT });
+    const { f } = mockFetch({ [SCRIPT]: async () => new Response(JSON.stringify({ ok: false, message: "bad request" })) });
+    await expect(call(store, e, "POST", "/api/import/plan", { text: "xem tại https://drive.google.com/drive/folders/1cn4xQXSpz9EdyOLMsklBMyQUS0tjLx_L" }, f)).rejects.toMatchObject({ code: "script_outdated" });
   });
 
   it("without the import authorisation AI waits; 'AI trích xuất' asks the script to resend, which runs the AI", async () => {
