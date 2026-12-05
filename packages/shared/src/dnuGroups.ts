@@ -11,6 +11,7 @@ export const DNU_GROUPS = [
       "Thực tập và khóa luận tốt nghiệp",
       "Nhập điểm quá trình",
       "Sinh hoạt chuyên môn, dự giờ, thao giảng",
+      "Quy chế và chương trình đào tạo",
     ],
   },
   {

@@ -755,7 +755,7 @@ describe("Drive importer (owner's Apps Script)", () => {
     const store = new MemoryStore();
     await setup(store);
     const SCRIPT = "https://script.google.com/macros/s/AKfycbxMESSAGEMESSAGEMESSAGE12345/exec";
-    await call(store, e, "PUT", "/api/import/settings", { scriptUrl: SCRIPT });
+    await call(store, e, "PUT", "/api/import/settings", { scriptUrl: SCRIPT, scanAi: "small" });
     const { f: gem, calls } = gemini();
     const seen: string[] = [];
     const sheets: { columns: string[]; rows: unknown[][] }[] = [];
@@ -805,7 +805,7 @@ describe("Drive importer (owner's Apps Script)", () => {
     const store = new MemoryStore();
     await setup(store);
     const SCRIPT = "https://script.google.com/macros/s/AKfycbxBIGBIGBIGBIGBIGBIGBIG12345/exec";
-    await call(store, e, "PUT", "/api/import/settings", { scriptUrl: SCRIPT });
+    await call(store, e, "PUT", "/api/import/settings", { scriptUrl: SCRIPT, scanAi: "small" });
     const seen: { action: string; group?: string }[] = [];
     const { f } = mockFetch({ [SCRIPT]: async (req) => { seen.push((await req.json()) as { action: string }); return new Response(JSON.stringify({ ok: true, moved: true })); } });
     const imp = (await (await call(store, e, "POST", "/api/import/file", file({ fileName: "2311.pdf", sizeBytes: 37 * 1024 * 1024, contentB64: null, sha256: "f".repeat(64) }), undefined, bearer())).json()) as { id: string };
@@ -817,6 +817,26 @@ describe("Drive importer (owner's Apps Script)", () => {
     expect(m).toMatchObject({ moved: true, group: "Tổ chức – Hành chính và Nhân sự" });
     expect(seen[0]).toMatchObject({ action: "file", group: "Tổ chức – Hành chính và Nhân sự" });
     expect((await store.get<PrivateDocument>(COL.privateDocs("owner-1"), imp.id))!.data).toMatchObject({ category: "Tổ chức – Hành chính và Nhân sự", number: "2311", subject: expect.stringContaining("Quy chế đánh giá") });
+  });
+
+  it("scan AI is off by default: no AI call; the group comes from the message row", async () => {
+    const store = new MemoryStore();
+    await setup(store);
+    const SCRIPT = "https://script.google.com/macros/s/AKfycbxNOAINOAINOAINOAINOAI12345/exec";
+    await call(store, e, "PUT", "/api/import/settings", { scriptUrl: SCRIPT });
+    expect(((await (await call(store, e, "GET", "/api/import/settings")).json()) as { scanAi: string }).scanAi).toBe("off");
+    const seen: string[] = [];
+    const { f, calls } = gemini();
+    const both = mockFetch({ [SCRIPT]: async (req) => { seen.push(((await req.json()) as { action: string }).action); return new Response(JSON.stringify({ ok: true, moved: true, sheetUrl: "https://docs.google.com/spreadsheets/d/S/edit", added: 1 })); } });
+    const imp = (await (await call(store, e, "POST", "/api/import/file", file({ fileName: "2242.pdf", contentB64: null, sha256: "a".repeat(64) }), f, bearer())).json()) as { id: string };
+    const ai = (await (await call(store, e, "POST", "/api/import/step", { action: "analyze", docId: imp.id }, both.f)).json()) as { skipped: boolean };
+    expect(ai.skipped).toBe(true);
+    const text = "1. Thông báo số 2242 V/v thay đổi lịch học của các lớp hình thức đào tạo thường xuyên.\nlink https://drive.google.com/drive/folders/1usGfnqSMC8tY4USUb0Pia1tvElu1ekjm";
+    const m = (await (await call(store, e, "POST", "/api/import/step", { action: "file", docId: imp.id, text }, both.f)).json()) as { group: string };
+    expect(m.group).toBe("Đào tạo và Giảng dạy");
+    await call(store, e, "POST", "/api/import/finish", { text }, both.f);
+    expect(seen).toEqual(["file", "sheet"]);
+    expect(calls.length).toBe(0);
   });
 
   it("plan: an outdated Apps Script (no step actions) gets a clear re-deploy instruction", async () => {

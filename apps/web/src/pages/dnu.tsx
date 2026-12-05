@@ -160,7 +160,7 @@ export function DnuDocsPage() {
   );
 }
 
-interface ImporterSettings { configured: boolean; scriptUrl: string | null; sheetUrl: string | null; destFolderId: string | null; aiForImported: boolean; lastSeenAt: string | null; imported: number; apiBase: string; canStore: boolean }
+interface ImporterSettings { configured: boolean; scriptUrl: string | null; sheetUrl: string | null; destFolderId: string | null; aiForImported: boolean; scanAi: "off" | "small"; lastSeenAt: string | null; imported: number; apiBase: string; canStore: boolean }
 interface FinishResult {
   receivedDate: string | null;
   rows: { stt: number; kind: string | null; number: string | null; subject: string; group: string | null; topic: string | null; deadline: string | null; fileUrl: string | null; classifiedBy: string | null }[];
@@ -168,7 +168,7 @@ interface FinishResult {
 }
 interface PlanResult { receivedDate: string | null; rows: number; links: { url: string; title: string; ok: boolean; message?: string; skipped: string[] }[]; files: { link: number; id: string; name: string; size: number; known: boolean }[] }
 interface StepResult { ok: boolean; message: string; docId?: string | null; duplicate?: boolean; skipped?: boolean; group?: string | null }
-type FileState = "wait" | "run" | "ok" | "skip" | "err";
+type FileState = "wait" | "run" | "ok" | "warn" | "skip" | "err";
 interface FileRow { id: string; name: string; state: FileState; note: string; group: string | null }
 interface ScanRun { running: boolean; pct: number; current: string; links: PlanResult["links"]; files: FileRow[]; known: number; result: FinishResult | null; error: string | null }
 
@@ -178,7 +178,7 @@ const STEP_LABEL = { copy: "Chép tệp vào thư mục của bạn", analyze: "
  * Runs "Quét & ghi sổ" as short requests (plan → per file: copy, AI, file → register), so the page
  * shows what is happening and how far along it is, and one slow file cannot time out the whole run.
  */
-function useScanRun(onChange: () => void) {
+function useScanRun(onChange: () => void, useAi: boolean) {
   const [run, setRun] = useState<ScanRun | null>(null);
   const start = async (text: string) => {
     let st: ScanRun = { running: true, pct: 0, current: "Đọc tin nhắn và liệt kê tệp trong link…", links: [], files: [], known: 0, result: null, error: null };
@@ -188,7 +188,8 @@ function useScanRun(onChange: () => void) {
     try {
       const plan = await post<PlanResult>("/api/import/plan", { text });
       const fresh = plan.files.filter((f) => !f.known);
-      const total = 2 + fresh.length * 3; // plan + 3 steps per new file + register
+      const per = useAi ? 3 : 2; // copy (+ AI) + file
+      const total = 2 + fresh.length * per; // plan + steps per new file + register
       let done = 1;
       const tick = (n = 1) => { done += n; set({ pct: Math.round((done / total) * 100) }); };
       set({ links: plan.links, known: plan.files.length - fresh.length, files: fresh.map((f) => ({ id: f.id, name: f.name, state: "wait", note: "", group: null })), pct: Math.round((1 / total) * 100) });
@@ -196,27 +197,30 @@ function useScanRun(onChange: () => void) {
         const label = (k: keyof typeof STEP_LABEL) => `${STEP_LABEL[k]}: ${f.name} (${i + 1}/${fresh.length})`;
         setFile(i, { state: "run", note: "Đang chép…" });
         set({ current: label("copy") });
-        let docId: string | null = null;
         try {
           const c = await post<StepResult>("/api/import/step", { action: "copy", fileId: f.id });
           tick();
-          if (!c.ok || !c.docId) { setFile(i, { state: "err", note: c.message }); tick(2); continue; }
-          if (c.duplicate) { setFile(i, { state: "skip", note: c.message }); tick(2); continue; }
-          docId = c.docId;
-          setFile(i, { note: "Đang cho AI đọc…" });
-          set({ current: label("analyze") });
-          const a = await post<StepResult>("/api/import/step", { action: "analyze", docId });
-          tick();
-          setFile(i, { note: a.message, group: a.group ?? null, ...(a.ok ? {} : { state: "err" as const }) });
+          if (!c.ok || !c.docId) { setFile(i, { state: "err", note: c.message }); tick(per - 1); continue; }
+          if (c.duplicate) { setFile(i, { state: "skip", note: c.message }); tick(per - 1); continue; }
+          const docId = c.docId;
+          let ai: StepResult | null = null;
+          if (useAi) {
+            setFile(i, { note: "Đang cho AI đọc…" });
+            set({ current: label("analyze") });
+            ai = await post<StepResult>("/api/import/step", { action: "analyze", docId });
+            tick();
+          }
+          setFile(i, { note: "Đang xếp thư mục…" });
           set({ current: label("file") });
           const m = await post<StepResult>("/api/import/step", { action: "file", docId, text });
           tick();
-          const fr = st.files[i]!;
-          setFile(i, { state: fr.state === "err" ? "err" : a.skipped ? "skip" : "ok", group: m.group ?? fr.group, note: fr.state === "err" ? `${fr.note} · ${m.message}` : `${a.message} · ${m.message}` });
+          // The file is in Drive either way; AI trouble or an unknown group is a warning, not a failure.
+          const state: FileState = !m.ok ? "err" : (ai && !ai.ok) || !m.group ? "warn" : "ok";
+          setFile(i, { state, group: m.group ?? null, note: [ai?.message, m.message].filter(Boolean).join(" · ") });
         } catch (e) {
-          // One file failing (e.g. a slow AI read) must not stop the others.
+          // One file failing must not stop the others.
           setFile(i, { state: "err", note: e instanceof ApiError ? e.message : "Lỗi mạng" });
-          done = 1 + (i + 1) * 3;
+          done = 1 + (i + 1) * per;
           set({ pct: Math.round((done / total) * 100) });
         }
       }
@@ -244,11 +248,11 @@ function ImporterCard() {
   const [copied, setCopied] = useState(false);
   const [showSetup, setShowSetup] = useState(false);
   const save = useMutation({
-    mutationFn: (b: { secret?: string; destFolder?: string; scriptUrl?: string | null; aiForImported?: boolean }) => api<{ ok: boolean; destFolderId: string }>("PUT", "/api/import/settings", b),
+    mutationFn: (b: { secret?: string; destFolder?: string; scriptUrl?: string | null; aiForImported?: boolean; scanAi?: "off" | "small" }) => api<{ ok: boolean; destFolderId: string }>("PUT", "/api/import/settings", b),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["importer"] }),
   });
   const ping = useMutation({ mutationFn: () => post<{ ok: boolean; version?: number; folder?: string; message?: string }>("/api/import/ping") });
-  const { run, start } = useScanRun(() => { void qc.invalidateQueries({ queryKey: ["docs"] }); void qc.invalidateQueries({ queryKey: ["tasks"] }); void qc.invalidateQueries({ queryKey: ["importer"] }); });
+  const { run, start } = useScanRun(() => { void qc.invalidateQueries({ queryKey: ["docs"] }); void qc.invalidateQueries({ queryKey: ["tasks"] }); void qc.invalidateQueries({ queryKey: ["importer"] }); }, (s?.scanAi ?? "off") !== "off");
   const busy = !!run?.running;
   const makeScript = async () => {
     const bytes = crypto.getRandomValues(new Uint8Array(24));
@@ -270,7 +274,15 @@ function ImporterCard() {
       <p className="mt-1 text-sm text-muted">Dán nguyên tin nhắn của Khoa (danh sách “1. Quyết định số … V/v …” và link Drive). Ứng dụng tách link để lấy tệp về thư mục Drive của bạn, ghi từng văn bản thành một dòng trong <b>Sổ công văn</b> (Ngày nhận · Loại · Số · Trích yếu · Nhóm · Loại cụ thể · Hạn · Tệp), AI phân loại theo nhóm DNU và đề xuất việc cần làm theo các hạn trong văn bản.</p>
       <form className="mt-3 grid gap-2" onSubmit={(e) => { e.preventDefault(); if (link.trim() && !busy) void start(link.trim()); }}>
         <textarea value={link} onChange={(e) => setLink(e.target.value)} rows={6} placeholder={"Kính gửi quý thầy cô:\n1. Quyết định số 2311 V/v …\n2. Công văn số 2319 V/v …\nQuý thầy cô xem văn bản tại link: https://drive.google.com/drive/folders/…"} className="w-full rounded-lg border border-line bg-bg p-3 text-sm" aria-label="Tin nhắn hoặc link Google Drive" disabled={!ready} />
-        <div><Button type="submit" variant="primary" disabled={!ready || link.trim().length < 10 || busy}><Sparkles size={16} aria-hidden /> {busy ? "Đang quét & ghi sổ…" : "Quét & ghi sổ"}</Button></div>
+        <div className="flex flex-wrap items-center gap-3"><Button type="submit" variant="primary" disabled={!ready || link.trim().length < 10 || busy}><Sparkles size={16} aria-hidden /> {busy ? "Đang quét & ghi sổ…" : "Quét & ghi sổ"}</Button>
+          <label className="flex max-w-full flex-wrap items-center gap-2 text-sm text-muted">
+            Khi quét:
+            <select className="h-10 min-w-0 max-w-full rounded-lg border border-line bg-bg px-2 text-sm text-ink" value={s?.scanAi ?? "off"} disabled={busy || !s} onChange={(e) => save.mutate({ scanAi: e.target.value as "off" | "small" })}>
+              <option value="off">Không dùng AI — phân loại theo trích yếu</option>
+              <option value="small">AI đọc tệp ≤ 8 MB (tốn hạn mức)</option>
+            </select>
+          </label>
+        </div>
       </form>
       {!ready && s && <p className="mt-2 text-sm text-warn">Cần cài đặt một lần (khoảng 5 phút) trước khi quét — mở “Cài đặt lần đầu” bên dưới.</p>}
       {run && <ScanProgress run={run} />}
@@ -346,11 +358,12 @@ function ImporterCard() {
   );
 }
 
-const FILE_ICON: Record<FileState, string> = { wait: "○", run: "◐", ok: "✓", skip: "–", err: "✕" };
-const FILE_TONE: Record<FileState, string> = { wait: "text-muted", run: "text-brand", ok: "text-ok", skip: "text-muted", err: "text-bad" };
+const FILE_ICON: Record<FileState, string> = { wait: "○", run: "◐", ok: "✓", warn: "!", skip: "–", err: "✕" };
+const FILE_TONE: Record<FileState, string> = { wait: "text-muted", run: "text-brand", ok: "text-ok", warn: "text-warn", skip: "text-muted", err: "text-bad" };
 
 function ScanProgress({ run }: { run: ScanRun }) {
-  const okN = run.files.filter((f) => f.state === "ok").length;
+  const okN = run.files.filter((f) => f.state === "ok" || f.state === "warn").length;
+  const warnN = run.files.filter((f) => f.state === "warn").length;
   const errN = run.files.filter((f) => f.state === "err").length;
   return (
     <div className="mt-3 grid gap-2 rounded-lg border border-line p-3 text-sm" aria-live="polite">
@@ -368,7 +381,7 @@ function ScanProgress({ run }: { run: ScanRun }) {
       ))}
       {run.files.length > 0 && (
         <>
-          <p className="text-xs text-muted">Tệp: {okN} xong{errN ? ` · ${errN} lỗi` : ""} / {run.files.length}</p>
+          <p className="text-xs text-muted">Tệp: {okN} xong{warnN ? ` (${warnN} cần xem lại)` : ""}{errN ? ` · ${errN} lỗi` : ""} / {run.files.length}</p>
           <ul className="grid max-h-64 gap-1 overflow-y-auto text-xs">
             {run.files.map((f) => (
               <li key={f.id} className="flex gap-2">

@@ -56,4 +56,10 @@ describe("keyword groups for the 02/12 message", () => {
     expect(classifyTitleByKeywords("Công văn V/v góp ý bổ sung quy chế chi tiêu nội bộ năm 2026").group).toBe("Tài chính, Phúc lợi và Công tác Sinh viên – Đoàn thể");
     expect(classifyTitleByKeywords("Kế hoạch V/v tham gia Hội thi Tìm hiểu pháp luật về phòng, chống ma túy cho HSSV").group).toBe("Tài chính, Phúc lợi và Công tác Sinh viên – Đoàn thể");
   });
+  it("classifies training regulations, schedule changes and Party resolutions (26/11 message)", () => {
+    expect(classifyTitleByKeywords("Quyết định V/v Quyết định ban hành Quy chế đào tạo trình độ đại học của Trường Đại học Đồng Nai").group).toBe("Đào tạo và Giảng dạy");
+    expect(classifyTitleByKeywords("Thông báo V/v thay đổi lịch học của các lớp hình thức đào tạo thường xuyên").topic).toBe("Điều chỉnh kế hoạch học tập (nghỉ lễ, dạy bù, đổi phòng)");
+    expect(classifyTitleByKeywords("Công văn V/v triển khai thực hiện Nghị quyết số 51-NQ/ĐU ngày 06/8/2026 của Ban chấp hành Đảng bộ Trường").topic).toBe("Sinh hoạt Đảng và phong trào");
+    expect(classifyTitleByKeywords("Kế hoạch V/v kế hoạch lịch thi kết thúc học phần học kỳ 1").topic).toBe("Lịch thi và phân công coi thi");
+  });
 });
