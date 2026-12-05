@@ -49,3 +49,11 @@ describe("Zalo message → register rows", () => {
     expect(matchesRow(p.rows[0]!, { fileName: "x.pdf", number: "2311/QĐ-ĐHĐN" })).toBe(true);
   });
 });
+
+describe("keyword groups for the 02/12 message", () => {
+  it("classifies signature notices, internal spending rules and contests", () => {
+    expect(classifyTitleByKeywords("Thông báo V/v thông báo giới thiệu chức danh, chữ ký của Hiệu trưởng").group).toBe("Tổ chức – Hành chính và Nhân sự");
+    expect(classifyTitleByKeywords("Công văn V/v góp ý bổ sung quy chế chi tiêu nội bộ năm 2026").group).toBe("Tài chính, Phúc lợi và Công tác Sinh viên – Đoàn thể");
+    expect(classifyTitleByKeywords("Kế hoạch V/v tham gia Hội thi Tìm hiểu pháp luật về phòng, chống ma túy cho HSSV").group).toBe("Tài chính, Phúc lợi và Công tác Sinh viên – Đoàn thể");
+  });
+});
