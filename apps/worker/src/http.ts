@@ -31,6 +31,12 @@ export function json(data: unknown, status = 200, extra: Record<string, string> 
 
 export function errorResponse(e: unknown): Response {
   if (e instanceof HttpError) return json({ error: e.code, message: e.message }, e.status);
+  // Request validation (zod) is the caller's mistake: say which fields, never a bare 500.
+  if (e instanceof Error && e.name === "ZodError" && Array.isArray((e as { issues?: unknown }).issues)) {
+    const issues = (e as unknown as { issues: { path: (string | number)[]; message: string }[] }).issues;
+    const what = issues.slice(0, 3).map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; ");
+    return json({ error: "invalid_request", message: `Dữ liệu gửi lên không hợp lệ (${what})`.slice(0, 300) }, 400);
+  }
   // Known setup failures get a fixed, actionable message (never the raw text, which could carry URLs).
   const msg = e instanceof Error ? e.message : "";
   const known = classifySetupError(msg);

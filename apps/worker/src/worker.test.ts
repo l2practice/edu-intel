@@ -595,7 +595,7 @@ describe("lenient model output", () => {
   });
 });
 
-import { classifySetupError } from "./http";
+import { classifySetupError, errorResponse } from "./http";
 describe("setup error classification", () => {
   it("maps Firestore setup failures to actionable codes", () => {
     expect(classifySetupError('firestore 400: {"error":{"status":"FAILED_PRECONDITION","message":"The query requires an index"}}')?.code).toBe("firestore_index_missing");
@@ -714,6 +714,16 @@ describe("Drive importer (owner's Apps Script)", () => {
     const again = (await (await call(store, e, "POST", "/api/import/file", file({ sourceFileId: "srcFile999" }), f, bearer())).json()) as { duplicate: boolean };
     expect(again.duplicate).toBe(true);
     expect(calls.length).toBe(1);
+  });
+
+  it("a large Drive file (> 25 MB upload cap) still imports; a bad request is a 400 naming the field, not a 500", async () => {
+    const store = new MemoryStore();
+    await setup(store);
+    const big = (await (await call(store, e, "POST", "/api/import/file", file({ sizeBytes: 40 * 1024 * 1024, contentB64: null, sha256: "e".repeat(64) }), undefined, bearer())).json()) as { ok: boolean };
+    expect(big.ok).toBe(true);
+    const bad = await call(store, e, "POST", "/api/import/file", file({ sha256: "nothex" }), undefined, bearer()).catch((x: unknown) => errorResponse(x));
+    expect(bad.status).toBe(400);
+    expect(await bad.json()).toMatchObject({ error: "invalid_request", message: expect.stringContaining("sha256") });
   });
 
   it("files marked MẬT are confidential and never reach AI", async () => {
