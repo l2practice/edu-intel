@@ -880,6 +880,8 @@ interface ImporterDoc {
   domains: string[];
   /** Owner's explicit authorisation to send imported (Nội bộ) files to cloud AI. */
   aiForImported: boolean;
+  /** "off" (default): scans classify from the message titles by keywords, with no AI call. "small": AI reads copies ≤ 8 MB. */
+  scanAi?: "off" | "small";
   lastSeenAt: string | null;
   imported: number;
   updatedAt: string;
@@ -890,11 +892,11 @@ const importerDoc = async (c: Ctx) =>
 
 route("GET", "/api/import/settings", async (c) => {
   const d = await importerDoc(c);
-  return json({ configured: !!d.secretEnc && !!d.destFolderId && !!d.scriptUrl, scriptUrl: d.scriptUrl ?? null, sheetUrl: d.sheetUrl ?? null, destFolderId: d.destFolderId, domains: d.domains, aiForImported: d.aiForImported, lastSeenAt: d.lastSeenAt, imported: d.imported, apiBase: new URL(c.req.url).origin, canStore: !!c.env.TOKEN_ENC_KEY || c.env.ENVIRONMENT === "local" });
+  return json({ configured: !!d.secretEnc && !!d.destFolderId && !!d.scriptUrl, scriptUrl: d.scriptUrl ?? null, sheetUrl: d.sheetUrl ?? null, destFolderId: d.destFolderId, domains: d.domains, aiForImported: d.aiForImported, scanAi: d.scanAi ?? "off", lastSeenAt: d.lastSeenAt, imported: d.imported, apiBase: new URL(c.req.url).origin, canStore: !!c.env.TOKEN_ENC_KEY || c.env.ENVIRONMENT === "local" });
 });
 
 route("PUT", "/api/import/settings", async (c) => {
-  const b = z.object({ secret: z.string().regex(/^[A-Za-z0-9_-]{24,100}$/).optional(), scriptUrl: z.string().max(300).nullable().optional(), destFolder: z.string().max(300).optional(), domains: z.array(z.string().regex(/^[a-z0-9.-]{3,100}$/i)).max(10).optional(), aiForImported: z.boolean().optional() }).parse(await readJson(c.req));
+  const b = z.object({ secret: z.string().regex(/^[A-Za-z0-9_-]{24,100}$/).optional(), scriptUrl: z.string().max(300).nullable().optional(), destFolder: z.string().max(300).optional(), domains: z.array(z.string().regex(/^[a-z0-9.-]{3,100}$/i)).max(10).optional(), aiForImported: z.boolean().optional(), scanAi: z.enum(["off", "small"]).optional() }).parse(await readJson(c.req));
   const d = await importerDoc(c);
   const next: ImporterDoc = { ...d, updatedAt: c.now.toISOString() };
   if (b.secret) {
@@ -915,6 +917,7 @@ route("PUT", "/api/import/settings", async (c) => {
     next.scriptUrl = u;
   }
   if (b.aiForImported !== undefined) next.aiForImported = b.aiForImported;
+  if (b.scanAi !== undefined) next.scanAi = b.scanAi;
   await c.store.commit([{ type: "set", col: COL.secrets(c.env.OWNER_UID), id: "importer", data: next as unknown as Record<string, unknown> }, audit("owner", "importer_settings", null, Object.keys(b).join(","), c.now)]);
   return json({ ok: true, destFolderId: next.destFolderId });
 });
@@ -982,7 +985,7 @@ async function writeRegister(c: Ctx, uid: string, msg: ReturnType<typeof parseZa
   const matched = msg.rows.map((r) => docs.find((d) => matchesRow(r, d)) ?? null);
   const imp = await importerDoc(c);
   const prefs = await loadPrefs(c.store, uid);
-  const aiTitlesAllowed = imp.aiForImported && prefs.allowCloudAiForInternal && !!prefs.aiPrivacyAcknowledgedAt;
+  const aiTitlesAllowed = (imp.scanAi ?? "off") !== "off" && imp.aiForImported && prefs.allowCloudAiForInternal && !!prefs.aiPrivacyAcknowledgedAt;
   const needAi = msg.rows.map((r, i) => (!matched[i]?.category && !CONFIDENTIAL_NAME_RE.test(r.subject.toUpperCase()) ? i : -1)).filter((i) => i >= 0);
   const aiTitles = aiTitlesAllowed && needAi.length ? await classifyTitles(c.store, c.env, needAi.map((i) => `${msg.rows[i]!.kind ?? ""} ${msg.rows[i]!.subject}`), { now: c.now, fetchImpl: c.fetchImpl }).catch(() => null) : null;
   const folderUrl = msg.links.find((l) => l.kind === "folder")?.url ?? msg.links[0]?.url ?? null;
@@ -1050,6 +1053,7 @@ route("POST", "/api/import/step", async (c, _p, uid) => {
   if (!d || d.source !== "drive_import") throw new HttpError(404, "not_found");
   if (b.action === "analyze") {
     if (d.extraction) return json({ ok: true, group: d.category, topic: d.extraction.topic ?? null, message: "AI đã đọc trước đó" });
+    if (((await importerDoc(c)).scanAi ?? "off") === "off") return json({ ok: true, skipped: true, group: null, message: "Không dùng AI khi quét" });
     const gate = cloudAiDecision(d, await loadPrefs(c.store, uid));
     if (!gate.allowed) return json({ ok: true, skipped: true, group: null, message: `Bỏ qua AI: ${GATE_MESSAGE[gate.reason]}` });
     if (d.sizeBytes > MAX_AI_IMPORT_BYTES) return json({ ok: true, skipped: true, group: null, message: `Bỏ qua AI: tệp lớn (${Math.round(d.sizeBytes / 1048576)} MB, AI chỉ đọc tệp ≤ 8 MB) — mở trên Drive để đọc` });
