@@ -64,21 +64,34 @@ const TYPES = {
   'application/vnd.google-apps.document': 'pdf', // Google Docs → xuất PDF
 };
 
-// Chạy hàm này một lần trong trình soạn thảo để cấp quyền Drive.
+// Chạy hàm này một lần trong trình soạn thảo để cấp quyền. Google hỏi TẤT CẢ quyền script cần
+// (Drive: đọc và tạo tệp; Sheets: ghi sổ; gọi EduIntel). Hãy tick "Chọn tất cả" rồi Allow.
 function setup() {
+  try { ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL); } catch (e) { /* bản Apps Script cũ: Google tự hỏi khi chạy */ }
   ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); }); // bỏ lịch quét cũ (nếu có)
   console.log('Thư mục đích: ' + DriveApp.getFolderById(DEST_FOLDER_ID).getName() + ' — sẵn sàng.');
 }
 
 function doGet() { return out_({ ok: true, message: 'EduIntel: trình quét Drive đang chạy.' }); }
 
-const VERSION = 3;
+const VERSION = 4;
+
+// Thiếu quyền nào (người dùng bỏ tick ở màn hình cấp quyền)? Trả về null nếu đủ.
+function missingScopes_() {
+  try {
+    const info = ScriptApp.getAuthorizationInfo(ScriptApp.AuthMode.FULL);
+    if (info.getAuthorizationStatus() === ScriptApp.AuthorizationStatus.REQUIRED) return 'Apps Script chưa đủ quyền (cần sửa tệp Drive và Google Sheets). Mở dự án Apps Script → chọn hàm setup → Run → tick "Chọn tất cả" (Select all) → Allow; rồi Deploy → Manage deployments → ✏️ → New version → Deploy.';
+  } catch (e) {}
+  return null;
+}
 
 function doPost(e) {
   let req;
   try { req = JSON.parse(e.postData.contents); } catch (err) { return out_({ ok: false, message: 'bad json' }); }
   if (!req || req.secret !== SECRET) return out_({ ok: false, message: 'secret mismatch' });
   try {
+    const missing = missingScopes_();
+    if (missing) return out_({ ok: false, message: missing });
     if (req.action === 'ping') return out_({ ok: true, version: VERSION, folder: DriveApp.getFolderById(DEST_FOLDER_ID).getName(), worker: api_('/api/import/check', { sourceFileIds: [] }) ? 'ok' : '?' });
     if (req.action === 'resend') return out_(resend_(req.items || []));
     if (req.action === 'sheet') return out_(sheet_(req.columns || [], req.rows || []));

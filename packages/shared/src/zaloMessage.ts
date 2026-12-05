@@ -80,7 +80,7 @@ const RULES: [RegExp, string][] = [
   [/dự giờ|thao giảng|sinh hoạt chuyên môn/i, "Sinh hoạt chuyên môn, dự giờ, thao giảng"],
   [/nghỉ lễ|dạy bù|đổi phòng|kế hoạch (học tập|đào tạo)/i, "Điều chỉnh kế hoạch học tập (nghỉ lễ, dạy bù, đổi phòng)"],
   [/thâm niên/i, "Phụ cấp thâm niên nhà giáo"],
-  [/thu nhập tăng thêm|thưởng lễ|thưởng tết/i, "Thu nhập tăng thêm và thưởng lễ"],
+  [/thu nhập tăng thêm|thưởng lễ|thưởng tết|chi tiêu nội bộ/i, "Thu nhập tăng thêm và thưởng lễ"],
   [/thưởng.*(bài báo|công bố|scopus|wos|sáng chế|giáo trình)/i, "Thưởng công bố khoa học và sở hữu trí tuệ"],
   [/đề tài|nckh|nghiên cứu khoa học/i, "Đăng ký đề tài NCKH"],
   [/nghiệm thu|quy đổi giờ/i, "Nghiệm thu và quy đổi giờ NCKH"],
@@ -89,7 +89,7 @@ const RULES: [RegExp, string][] = [
   [/khối lượng|kê khai giờ|định mức giờ/i, "Kê khai khối lượng công tác"],
   [/đánh giá.*xếp loại|xếp loại.*viên chức|đánh giá viên chức/i, "Đánh giá viên chức cuối năm"],
   [/nâng bậc lương|nâng lương|cử đi học|chức danh nghề nghiệp/i, "Chế độ nhân sự (lương, cử đi học, chức danh)"],
-  [/tài sản|phòng cháy|pccc|trực lễ|trực tết|quy chế nội bộ|hồ sơ điện tử|lưu trữ/i, "Hành chính định kỳ (kê khai tài sản, PCCC, trực lễ, quy chế)"],
+  [/tài sản|phòng cháy|pccc|trực lễ|trực tết|quy chế nội bộ|hồ sơ điện tử|lưu trữ|chữ ký|con dấu|giới thiệu chức danh|mẫu dấu/i, "Hành chính định kỳ (kê khai tài sản, PCCC, trực lễ, quy chế)"],
   [/lao động tiên tiến|chiến sĩ thi đua|danh hiệu thi đua|bình xét thi đua/i, "Bình xét danh hiệu thi đua"],
   [/bằng khen|nhà giáo ưu tú|nhà giáo nhân dân/i, "Khen thưởng cấp cao, Nhà giáo Ưu tú/Nhân dân"],
   [/hướng dẫn sinh viên đạt giải|eur[eé]ka|olympic/i, "Khen thưởng hướng dẫn sinh viên đạt giải"],
@@ -98,7 +98,7 @@ const RULES: [RegExp, string][] = [
   [/khám sức khỏe|khám sức khoẻ|bảo hiểm sức kh/i, "Chăm sóc sức khỏe"],
   [/công đoàn|nghỉ dưỡng|thăm hỏi/i, "Phúc lợi Công đoàn"],
   [/cố vấn học tập|sinh hoạt lớp|điểm rèn luyện|cảnh báo học vụ/i, "Cố vấn học tập"],
-  [/chi bộ|đảng viên|học tập nghị quyết|đoàn thanh niên/i, "Sinh hoạt Đảng và phong trào"],
+  [/chi bộ|đảng viên|học tập nghị quyết|đoàn thanh niên|hội thi|cuộc thi|phong trào|ma túy|ma tuý|tình nguyện|văn nghệ/i, "Sinh hoạt Đảng và phong trào"],
   [/lương|phụ cấp|thù lao|thanh toán|thuế thu nhập|chế độ hỗ trợ/i, "Tài chính – kế toán (lương, thù lao, vượt giờ, thuế TNCN)"],
 ];
 
