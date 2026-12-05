@@ -165,9 +165,10 @@ interface FinishResult {
   receivedDate: string | null;
   rows: { stt: number; kind: string | null; number: string | null; subject: string; group: string | null; topic: string | null; deadline: string | null; fileUrl: string | null; classifiedBy: string | null }[];
   sheet: { ok?: boolean; sheetUrl?: string; added?: number; updated?: number; skipped?: number; message?: string } | null;
+  toFile: string[];
 }
 interface PlanResult { receivedDate: string | null; rows: number; links: { url: string; title: string; ok: boolean; message?: string; skipped: string[] }[]; files: { link: number; id: string; name: string; size: number; known: boolean }[] }
-interface StepResult { ok: boolean; message: string; docId?: string | null; duplicate?: boolean; skipped?: boolean; group?: string | null }
+interface StepResult { ok: boolean; message: string; docId?: string | null; duplicate?: boolean; skipped?: boolean; moved?: boolean; group?: string | null }
 type FileState = "wait" | "run" | "ok" | "warn" | "skip" | "err";
 interface FileRow { id: string; name: string; state: FileState; note: string; group: string | null }
 interface ScanRun { running: boolean; pct: number; current: string; links: PlanResult["links"]; files: FileRow[]; known: number; result: FinishResult | null; error: string | null }
@@ -226,7 +227,14 @@ function useScanRun(onChange: () => void, useAi: boolean) {
       }
       set({ current: "Ghi Sổ công văn (Google Sheet)…" });
       const result = await post<FinishResult>("/api/import/finish", { text });
-      set({ running: false, pct: 100, current: "Xong", result });
+      // Documents imported earlier that just got their group from the message: file them into folders too.
+      let moved = 0;
+      for (const [j, docId] of result.toFile.entries()) {
+        set({ current: `Xếp thư mục các tài liệu đã nhập trước (${j + 1}/${result.toFile.length})`, pct: Math.min(99, Math.round(((done + j / result.toFile.length) / total) * 100)) });
+        const m = await post<StepResult>("/api/import/step", { action: "file", docId, text }).catch(() => null);
+        if (m?.moved) moved++;
+      }
+      set({ running: false, pct: 100, current: result.toFile.length ? `Xong · gán nhóm và xếp thư mục thêm ${moved} tài liệu đã nhập trước` : "Xong", result });
     } catch (e) {
       set({ running: false, error: e instanceof ApiError ? e.message : "Lỗi mạng" });
     } finally {

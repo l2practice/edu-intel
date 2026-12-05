@@ -839,6 +839,23 @@ describe("Drive importer (owner's Apps Script)", () => {
     expect(calls.length).toBe(0);
   });
 
+  it("finish: documents imported earlier (and their 'kèm' files) take group, number and subject from the message", async () => {
+    const store = new MemoryStore();
+    await setup(store);
+    const SCRIPT = "https://script.google.com/macros/s/AKfycbxFILLFILLFILLFILLFILL12345/exec";
+    await call(store, e, "PUT", "/api/import/settings", { scriptUrl: SCRIPT });
+    const { f } = mockFetch({ [SCRIPT]: async () => new Response(JSON.stringify({ ok: true, sheetUrl: "https://docs.google.com/spreadsheets/d/S/edit", added: 1 })) });
+    const main = (await (await call(store, e, "POST", "/api/import/file", file({ fileName: "2210.pdf", contentB64: null, sha256: "1".repeat(64) }), undefined, bearer())).json()) as { id: string };
+    const kem = (await (await call(store, e, "POST", "/api/import/file", file({ fileName: "2210 - Kèm quy che dao tao.pdf", contentB64: null, sha256: "2".repeat(64), sourceFileId: "srcKem00001" }), undefined, bearer())).json()) as { id: string };
+    const text = "4. Quyết định số 2210 V/v Quyết định ban hành Quy chế đào tạo trình độ đại học của Trường Đại học Đồng Nai.\nlink https://drive.google.com/drive/folders/1usGfnqSMC8tY4USUb0Pia1tvElu1ekjm";
+    const r = (await (await call(store, e, "POST", "/api/import/finish", { text }, f)).json()) as { toFile: string[] };
+    expect(r.toFile.sort()).toEqual([main.id, kem.id].sort());
+    for (const id of [main.id, kem.id])
+      expect((await store.get<PrivateDocument>(COL.privateDocs("owner-1"), id))!.data).toMatchObject({ category: "Đào tạo và Giảng dạy", number: "2210", subject: expect.stringContaining("Quy chế đào tạo") });
+    // A second run changes nothing (only empty fields are filled).
+    expect(((await (await call(store, e, "POST", "/api/import/finish", { text }, f)).json()) as { toFile: string[] }).toFile).toEqual([]);
+  });
+
   it("plan: an outdated Apps Script (no step actions) gets a clear re-deploy instruction", async () => {
     const store = new MemoryStore();
     await setup(store);
