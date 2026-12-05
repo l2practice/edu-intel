@@ -164,7 +164,7 @@ interface ImporterSettings { configured: boolean; scriptUrl: string | null; shee
 interface FinishResult {
   receivedDate: string | null;
   rows: { stt: number; kind: string | null; number: string | null; subject: string; group: string | null; topic: string | null; deadline: string | null; fileUrl: string | null; classifiedBy: string | null }[];
-  sheet: { ok?: boolean; sheetUrl?: string; added?: number; skipped?: number; message?: string } | null;
+  sheet: { ok?: boolean; sheetUrl?: string; added?: number; updated?: number; skipped?: number; message?: string } | null;
 }
 interface PlanResult { receivedDate: string | null; rows: number; links: { url: string; title: string; ok: boolean; message?: string; skipped: string[] }[]; files: { link: number; id: string; name: string; size: number; known: boolean }[] }
 interface StepResult { ok: boolean; message: string; docId?: string | null; duplicate?: boolean; skipped?: boolean; group?: string | null }
@@ -209,7 +209,7 @@ function useScanRun(onChange: () => void) {
           tick();
           setFile(i, { note: a.message, group: a.group ?? null, ...(a.ok ? {} : { state: "err" as const }) });
           set({ current: label("file") });
-          const m = await post<StepResult>("/api/import/step", { action: "file", docId });
+          const m = await post<StepResult>("/api/import/step", { action: "file", docId, text });
           tick();
           const fr = st.files[i]!;
           setFile(i, { state: fr.state === "err" ? "err" : a.skipped ? "skip" : "ok", group: m.group ?? fr.group, note: fr.state === "err" ? `${fr.note} · ${m.message}` : `${a.message} · ${m.message}` });
@@ -293,7 +293,7 @@ function ImporterCard() {
               </table>
             </div>
           )}
-          {r.sheet && (r.sheet.sheetUrl ? <p>Đã ghi <b>{r.sheet.added}</b> dòng vào <a className="font-medium text-brand hover:underline" href={r.sheet.sheetUrl} target="_blank" rel="noopener noreferrer">Sổ công văn ↗</a>{r.sheet.skipped ? ` (bỏ qua ${r.sheet.skipped} dòng đã có)` : ""}.</p> : <p className="text-bad">Không ghi được Sheet: {r.sheet.message}</p>)}
+          {r.sheet && (r.sheet.sheetUrl ? <p>Thêm <b>{r.sheet.added}</b> dòng mới vào <a className="font-medium text-brand hover:underline" href={r.sheet.sheetUrl} target="_blank" rel="noopener noreferrer">Sổ công văn ↗</a>{r.sheet.updated ? ` · bổ sung ${r.sheet.updated} dòng đã có (link tệp, nhóm…)` : ""}{r.sheet.skipped ? ` · ${r.sheet.skipped} dòng đã có, không đổi` : ""}.</p> : <p className="text-bad">Không ghi được Sheet: {r.sheet.message}</p>)}
         </div>
       )}
 

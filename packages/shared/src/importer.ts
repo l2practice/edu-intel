@@ -74,7 +74,7 @@ function setup() {
 
 function doGet() { return out_({ ok: true, message: 'EduIntel: trình quét Drive đang chạy.' }); }
 
-const VERSION = 5;
+const VERSION = 6;
 
 // Thiếu quyền nào (người dùng bỏ tick ở màn hình cấp quyền)? Trả về null nếu đủ.
 function missingScopes_() {
@@ -229,24 +229,33 @@ function sheet_(columns, rows) {
   }
   const sh = ss.getSheets()[0];
   const last = sh.getLastRow();
-  const keys = {};
-  if (last > 1) sh.getRange(2, 2, last - 1, 2).getValues().forEach(function (r) { keys[String(r[0]) + '|' + String(r[1])] = 1; });
-  let added = 0, skipped = 0;
+  const keys = {}; // Loại|Số → số dòng trong Sheet
+  const old = last > 1 ? sh.getRange(2, 1, last - 1, columns.length).getValues() : [];
+  old.forEach(function (r, i) { if (r[2] !== '') keys[String(r[1]) + '|' + String(r[2])] = i + 2; });
+  let added = 0, skipped = 0, updated = 0;
   rows.forEach(function (r) {
-    const key = String(r[1]) + '|' + String(r[2]);
-    if (r[2] && keys[key]) { skipped++; return; }
-    keys[key] = 1;
-    const safe = r.map(function (v, i) {
+    const safe = r.map(function (v) {
       if (v && typeof v === 'object' && v.url) return '=HYPERLINK("' + String(v.url).replace(/"/g, '') + '","' + String(v.label || 'Mở').replace(/"/g, '') + '")';
       const s = v == null ? '' : String(v);
       return /^[=+@-]/.test(s) ? "'" + s : s; // chặn công thức lạ trong dữ liệu
     });
+    const key = String(r[1]) + '|' + String(r[2]);
+    const at = r[2] ? keys[key] : 0;
+    if (at) {
+      // Đã có dòng này: chỉ điền các ô còn trống (ví dụ link tệp lấy về sau), không ghi đè.
+      const cur = old[at - 2] || [];
+      let n = 0;
+      safe.forEach(function (v, i) { if (v !== '' && (cur[i] === '' || cur[i] == null)) { sh.getRange(at, i + 1).setValue(v); n++; } });
+      if (n) updated++; else skipped++;
+      return;
+    }
     sh.appendRow(safe);
     added++;
+    if (r[2]) keys[key] = sh.getLastRow();
   });
   if (!sh.getFilter() && sh.getLastRow() > 1) sh.getRange(1, 1, sh.getLastRow(), columns.length).createFilter();
   sh.autoResizeColumns(1, 3);
-  return { ok: true, sheetUrl: ss.getUrl(), added: added, skipped: skipped };
+  return { ok: true, sheetUrl: ss.getUrl(), added: added, updated: updated, skipped: skipped };
 }
 
 // Tệp bạn bấm "AI trích xuất" sau khi đã nhập: gửi lại nội dung từ bản sao trong thư mục của bạn.
