@@ -245,7 +245,7 @@ async function recordUsage(store: DocStore, policy: QuotaPolicy, now: Date, delt
     const next: UsageCounter = {
       ...base,
       calls: base.calls + (delta.calls ?? 0),
-      estInputTokens: base.estInputTokens + (delta.estInputTokens ?? 0),
+      estInputTokens: Math.max(0, base.estInputTokens + (delta.estInputTokens ?? 0)),
       estOutputTokens: base.estOutputTokens + (delta.estOutputTokens ?? 0),
       rateLimited: base.rateLimited + (delta.rateLimited ?? 0),
       blockedUntil: delta.blockedUntil !== undefined ? delta.blockedUntil : base.blockedUntil,
@@ -594,7 +594,9 @@ export async function extractDocument(store: DocStore, env: Env, d: PrivateDocum
   const size = content instanceof Uint8Array ? content.byteLength : content.size;
   if (size > 15 * 1024 * 1024) return { ok: false, message: "Tệp lớn hơn 15 MB" };
   const policy = quotaPolicy(env);
-  const est = Math.max(3000, Math.round(size / 150));
+  // Pre-check estimate only (Gemini bills ~258 tokens per PDF page, which file size cannot tell —
+  // a scanned page weighs far more bytes than a text page). Capped, then corrected from usageMetadata.
+  const est = Math.min(26_000, Math.max(3000, Math.round(size / 150)));
   const { cur } = await loadCounter(store, policy, opts.now);
   const decision = canSpend(cur?.data ?? null, policy, est, opts.now);
   if (!decision.ok) return { ok: false, message: `Dừng để giữ hạn mức (${decision.reason})` };
@@ -610,8 +612,10 @@ export async function extractDocument(store: DocStore, env: Env, d: PrivateDocum
     return { ok: false, message: `Gemini trả 429 — tạm dừng tới ${until}` };
   }
   if (!r.ok) return { ok: false, message: await geminiError(r) };
-  const j = (await r.json()) as { candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[]; promptFeedback?: { blockReason?: string }; usageMetadata?: { candidatesTokenCount?: number } };
-  if (j.usageMetadata?.candidatesTokenCount) await recordUsage(store, policy, opts.now, { estOutputTokens: j.usageMetadata.candidatesTokenCount });
+  const j = (await r.json()) as { candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[]; promptFeedback?: { blockReason?: string }; usageMetadata?: { candidatesTokenCount?: number; promptTokenCount?: number } };
+  // Count what Gemini actually billed instead of the size-based guess (which made scans look huge).
+  const billed = j.usageMetadata?.promptTokenCount;
+  if (j.usageMetadata?.candidatesTokenCount || billed) await recordUsage(store, policy, opts.now, { estOutputTokens: j.usageMetadata?.candidatesTokenCount ?? 0, estInputTokens: billed ? billed - est : 0 });
   const o = coerceDocExtraction(parseModelJson(j.candidates?.[0]?.content?.parts?.filter((p) => !p.thought).map((p) => p.text ?? "").join("") ?? ""));
   if (!o) return { ok: false, message: `Kết quả AI không dùng được: ${modelFailureReason(j)}` };
   const dateOk = (x: string | null | undefined) => (x && isDateOnly(x) ? x : null);

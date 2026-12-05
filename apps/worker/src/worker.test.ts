@@ -726,6 +726,17 @@ describe("Drive importer (owner's Apps Script)", () => {
     expect(await bad.json()).toMatchObject({ error: "invalid_request", message: expect.stringContaining("sha256") });
   });
 
+  it("AI usage counts the tokens Gemini billed, not a guess from the file size (scans are heavy in bytes)", async () => {
+    const store = new MemoryStore();
+    await setup(store);
+    const { f } = mockFetch({
+      "https://generativelanguage.googleapis.com/": () => new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify({ kind: "Công văn", group: null, topic: null, summary: ["x"], deadlines: [] }) }] } }], usageMetadata: { promptTokenCount: 1600, candidatesTokenCount: 200 } })),
+    });
+    await call(store, e, "POST", "/api/import/file", file({ sizeBytes: 6 * 1024 * 1024, sha256: "9".repeat(64) }), f, bearer());
+    const usage = Object.values(store.dump()[COL.usage] ?? {}) as { estInputTokens: number; calls: number }[];
+    expect(usage).toEqual([expect.objectContaining({ calls: 1, estInputTokens: 1600 })]); // the size guess was 26,000
+  });
+
   it("files marked MẬT are confidential and never reach AI", async () => {
     const store = new MemoryStore();
     await setup(store);
