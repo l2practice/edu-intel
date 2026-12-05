@@ -47,7 +47,6 @@ import {
   REGISTER_COLUMNS,
   RELAY_URL_RE,
   CONFIDENTIAL_NAME_RE,
-  MAX_UPLOAD_BYTES,
 } from "@eduintel/shared";
 import { z } from "zod";
 import { requireOwner } from "./auth";
@@ -1102,13 +1101,16 @@ route(
   "none",
 );
 
+const MAX_IMPORT_BYTES = 200 * 1024 * 1024;
 const ImportFile = z.object({
   sourceFileId: z.string().min(5).max(200),
   driveFileId: z.string().min(5).max(200),
   driveUrl: z.string().url().max(500).refine((u) => /^https:\/\/(drive|docs)\.google\.com\//.test(u), "Drive URL"),
   fileName: z.string().min(1).max(300),
   mimeType: PrivateDocument.shape.mimeType,
-  sizeBytes: z.number().int().min(1).max(MAX_UPLOAD_BYTES),
+  // The copy lives in the owner's Drive, not in EduIntel, so the upload cap does not apply; AI only
+  // ever receives files up to the script's MAX_AI_BYTES.
+  sizeBytes: z.number().int().min(1).max(MAX_IMPORT_BYTES),
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
   sharedBy: z.string().max(200).nullable().optional(),
   contentB64: z.string().max(12_000_000).nullable().optional(),
