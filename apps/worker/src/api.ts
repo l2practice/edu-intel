@@ -999,6 +999,24 @@ async function writeRegister(c: Ctx, uid: string, msg: ReturnType<typeof parseZa
     const deadline = d?.extraction?.deadlines.map((x) => x.date).sort()[0] ?? d?.deadline ?? null;
     return { stt: r.stt, kind: r.kind, number: r.number, subject: r.subject, group, topic, deadline, fileUrl: d?.driveUrl ?? null, docId: d?.id ?? null, classifiedBy: d?.category ? "file" : byAi?.group ? "ai_title" : byKw.group ? "keywords" : null };
   });
+  // Every document that matches a row (main file and its "kèm" attachments) gets the group, number
+  // and subject from the Khoa's message when it has none, so the group tabs and titles fill in
+  // without AI. Newly grouped copies are returned so the browser can file them into Drive folders.
+  const ops: WriteOp[] = [];
+  const toFile: string[] = [];
+  msg.rows.forEach((r, i) => {
+    const row = rows[i]!;
+    for (const d of docs.filter((x) => matchesRow(r, x))) {
+      const fill: Record<string, unknown> = {};
+      if (!d.category && row.group) fill.category = row.group;
+      if (!d.subject) fill.subject = `${r.kind ? `${r.kind} ` : ""}${r.subject}`.slice(0, 500);
+      if (!d.number && r.number) fill.number = r.number.slice(0, 100);
+      if (!Object.keys(fill).length) continue;
+      ops.push({ type: "merge", col: COL.privateDocs(uid), id: d.id, data: { ...fill, updatedAt: c.now.toISOString() } });
+      if (fill.category && d.source === "drive_import" && d.driveFileId && !toFile.includes(d.id)) toFile.push(d.id);
+    }
+  });
+  if (ops.length) await c.store.commit(ops);
   let sheet: Record<string, unknown> | null = null;
   if (rows.length) {
     sheet = await callScript(c, {
@@ -1008,7 +1026,7 @@ async function writeRegister(c: Ctx, uid: string, msg: ReturnType<typeof parseZa
     });
     if (typeof sheet.sheetUrl === "string") await c.store.commit([{ type: "merge", col: COL.secrets(uid), id: "importer", data: { sheetUrl: sheet.sheetUrl } }]);
   }
-  return { rows, sheet };
+  return { rows, sheet, toFile };
 }
 
 const MessageBody = z.object({ text: z.string().min(10).max(20_000) });
@@ -1082,9 +1100,9 @@ route("POST", "/api/import/step", async (c, _p, uid) => {
 
 route("POST", "/api/import/finish", async (c, _p, uid) => {
   const msg = parseMessageOrThrow(c, MessageBody.parse(await readJson(c.req)).text);
-  const { rows, sheet } = await writeRegister(c, uid, msg);
+  const { rows, sheet, toFile } = await writeRegister(c, uid, msg);
   await c.store.commit([audit("owner", "import_message", null, `${msg.links.length} links, ${rows.length} rows`, c.now)]);
-  return json({ receivedDate: msg.receivedDate, rows, sheet });
+  return json({ receivedDate: msg.receivedDate, rows, sheet, toFile });
 });
 
 /** Bearer check for the Apps Script (constant-time via HMAC verify). Returns the importer settings. */
