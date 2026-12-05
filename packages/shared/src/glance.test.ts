@@ -95,3 +95,17 @@ describe("Drive links pasted from Zalo", () => {
     expect(driveLinkFrom("https://evil.example/drive/folders/1cn4xQXSpz9EdyOLMsklBMyQUS0tjLx_L")).toBeNull();
   });
 });
+
+describe("legal references → Google search links", () => {
+  it("finds numbered, party and named documents and links them", async () => {
+    const { legalRefs } = await import("./relevance");
+    const r = legalRefs(
+      "An Giang ban hành Quy chế điều động nhà giáo",
+      "Quy định căn cứ theo Nghị định số 93/2026/NĐ-CP hướng dẫn Luật Nhà giáo. Thông tư 77/2026/TT-BGDĐT có hiệu lực.",
+      "Hơn một năm thực hiện Nghị quyết 71 và Nghị quyết 71-NQ/TW",
+    );
+    expect(r.map((x) => x.label)).toEqual(["93/2026/NĐ-CP", "77/2026/TT-BGDĐT", "71-NQ/TW", "Nghị quyết 71", "Luật Nhà giáo"]);
+    expect(r[0]!.url).toBe("https://www.google.com/search?q=%2293%2F2026%2FN%C4%90-CP%22");
+    expect(legalRefs("Điểm chuẩn Đại học Sư phạm Hà Nội cao nhất 29 điểm")).toEqual([]);
+  });
+});

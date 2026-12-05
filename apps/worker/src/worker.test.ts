@@ -831,3 +831,18 @@ describe("Firestore read budget (free tier: 50k reads/day)", () => {
 function emptyStateFor(id: string) {
   return { sourceId: id, lastAttemptAt: null, lastSuccessAt: null, lastChangeAt: null, nextDueAt: null, consecutiveErrors: 0, lastError: null, etag: null, lastModified: null, lease: null };
 }
+
+describe("Apps Script HTML answers are explained", () => {
+  it("names the cause for the usual Google pages", async () => {
+    const { scriptHtmlReason } = await import("./api");
+    expect(scriptHtmlReason("<html><title>Sign in - Google Accounts</title></html>", "https://accounts.google.com/x")).toMatch(/Anyone/);
+    expect(scriptHtmlReason("<title>Error</title><div>Script function not found: doPost</div>", "https://script.google.com/x")).toMatch(/bản cũ/);
+    expect(scriptHtmlReason("<title>Error</title>Authorization is required to perform that action.", "https://script.google.com/x")).toMatch(/setup/);
+  });
+  it("the bare Worker address sends people to the web app", async () => {
+    const worker = (await import("./index")).default;
+    const r = await worker.fetch(new Request("https://eduintel-api.example.workers.dev/"), env({ APP_URL: "https://l2practice.github.io/edu-intel/" }) as never);
+    expect(r.status).toBe(302);
+    expect(r.headers.get("Location")).toBe("https://l2practice.github.io/edu-intel/");
+  });
+});

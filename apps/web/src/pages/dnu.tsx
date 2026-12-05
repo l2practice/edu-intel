@@ -184,6 +184,7 @@ function ImporterCard() {
     mutationFn: (b: { secret?: string; destFolder?: string; scriptUrl?: string | null; aiForImported?: boolean }) => api<{ ok: boolean; destFolderId: string }>("PUT", "/api/import/settings", b),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["importer"] }),
   });
+  const ping = useMutation({ mutationFn: () => post<{ ok: boolean; version?: number; folder?: string; message?: string }>("/api/import/ping") });
   const scan = useMutation({
     mutationFn: (text: string) => post<MessageResult>("/api/import/message", { text }),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ["docs"] }); void qc.invalidateQueries({ queryKey: ["tasks"] }); },
@@ -272,10 +273,14 @@ function ImporterCard() {
             <li><b>Deploy → New deployment</b> → bánh răng chọn <b>Web app</b> → Execute as: <b>Me</b> · Who has access: <b>Anyone</b> → Deploy.</li>
             <li>
               Dán <b>Web app URL</b> vào đây:
-              <form className="mt-1 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); save.mutate({ scriptUrl }, { onSuccess: () => setScriptUrl("") }); }}>
+              <form className="mt-1 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); save.mutate({ scriptUrl }, { onSuccess: () => { setScriptUrl(""); ping.mutate(); } }); }}>
                 <input value={scriptUrl} onChange={(e) => setScriptUrl(e.target.value.trim())} placeholder={s?.scriptUrl ?? "https://script.google.com/macros/s/…/exec"} className={`${inp} min-w-0 flex-1`} spellCheck={false} />
                 <Button type="submit" disabled={!scriptUrl || save.isPending}>Lưu link</Button>
+                <Button onClick={() => ping.mutate()} disabled={!s?.scriptUrl || ping.isPending}>{ping.isPending ? "Đang kiểm tra…" : "Kiểm tra kết nối"}</Button>
               </form>
+              {ping.data?.ok && <p className="mt-1 text-ok">✓ Kết nối được: Apps Script phiên bản {ping.data.version ?? "?"}, thư mục “{ping.data.folder}”, gọi lại EduIntel thành công.</p>}
+              {ping.data && !ping.data.ok && <p className="mt-1 text-bad">{ping.data.message}</p>}
+              {ping.isError && <p className="mt-1 text-bad">{ping.error instanceof ApiError ? ping.error.message : "Lỗi"}</p>}
             </li>
           </ol>
           {save.isError && <p className="text-bad">{save.error instanceof ApiError ? save.error.message : "Lỗi"}</p>}
@@ -438,7 +443,9 @@ export function UniversitiesPage() {
   const bySource = new Map<string, number>();
   for (const i of items.data?.items ?? []) bySource.set(i.sourceId, (bySource.get(i.sourceId) ?? 0) + 1);
   const ids = new Set(unis.map((u) => u.id));
-  const feed = (items.data?.items ?? []).filter((i) => ids.has(i.sourceId) && (school === "all" || i.sourceId === school));
+  const feed = (items.data?.items ?? [])
+    .filter((i) => ids.has(i.sourceId) && (school === "all" || i.sourceId === school))
+    .sort((a, b) => (b.publishedAt ?? b.collectedAt).localeCompare(a.publishedAt ?? a.collectedAt)); // newest publication first
   const now = appNow();
   return (
     <>

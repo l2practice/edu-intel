@@ -100,3 +100,31 @@ export function policySignal(...texts: (string | null | undefined)[]): PolicySig
   for (const r of refs) score += EDU_ISSUER.test(r) ? 4 : 1;
   return { score, refs, terms };
 }
+
+/**
+ * Legal documents mentioned in a text (title, excerpt, AI summary), each with a Google search
+ * link so the owner can open the full text. Forms: "93/2026/NĐ-CP", "77/2026/TT-BGDĐT",
+ * "71-NQ/TW", and named ones without a slash number ("Nghị quyết 71", "Luật Nhà giáo").
+ */
+const PARTY_NUMBER = /\b\d{1,4}-[A-ZĐ]{1,6}\/[A-ZĐ]{1,6}\b/g;
+const NAMED = /\b(Nghị quyết|Nghị định|Thông tư|Quyết định|Chỉ thị|Kết luận|Công văn)\s+(?:số\s+)?(\d{1,5})(?![\d/-])/gu;
+const LAW = /\bLuật\s+(?:[A-ZĐ][\p{Ll}]+)(?:\s+(?:[a-zđ\p{Ll}]+|[A-ZĐ][\p{Ll}]+)){0,5}?(?=\s*(?:năm\s+\d{4}|số|[,.;:)]|$))/gu;
+
+export interface LegalRef {
+  label: string;
+  url: string;
+}
+
+export function legalRefs(...texts: (string | null | undefined)[]): LegalRef[] {
+  const raw = texts.filter(Boolean).join(" \n ").normalize("NFC");
+  const out: string[] = [];
+  const add = (s: string) => {
+    const t = s.trim().replace(/\s+/g, " ");
+    if (t && !out.some((x) => x.toLowerCase() === t.toLowerCase() || x.includes(t) || t.includes(x))) out.push(t);
+  };
+  for (const m of raw.match(DOC_NUMBER) ?? []) add(m);
+  for (const m of raw.match(PARTY_NUMBER) ?? []) add(m);
+  for (const m of raw.matchAll(NAMED)) add(`${m[1]} ${m[2]}`);
+  for (const m of raw.matchAll(LAW)) if (m[0].split(" ").length >= 2) add(m[0]);
+  return out.slice(0, 8).map((label) => ({ label, url: `https://www.google.com/search?q=${encodeURIComponent(/\d/.test(label) && label.includes("/") ? `"${label}"` : label)}` }));
+}

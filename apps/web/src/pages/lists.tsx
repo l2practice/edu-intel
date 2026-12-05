@@ -50,7 +50,10 @@ export function ItemFeedPage({ title, subtitle, scope, params, emptyText, priori
   const qc = useQueryClient();
   const loaded = q.data?.pages.flatMap((pg) => pg.items) ?? [];
   // "Ưu tiên chính sách": items citing legal instruments first (stable within the loaded pages).
-  const items = sort === "policy" ? [...loaded].sort((a, b) => (b.policy?.score ?? 0) - (a.policy?.score ?? 0) || (b.publishedAt ?? b.collectedAt).localeCompare(a.publishedAt ?? a.collectedAt)) : loaded;
+  // Newest publication first (the server pages by collection time: a feed added today can bring
+  // months-old articles, which must not sit on top). Undated items use their collection time.
+  const when = (i: ItemView) => i.publishedAt ?? i.collectedAt;
+  const items = [...loaded].sort((a, b) => (sort === "policy" ? (b.policy?.score ?? 0) - (a.policy?.score ?? 0) : 0) || when(b).localeCompare(when(a)));
   const markAll = useMutation({
     mutationFn: () => post("/api/items/mark-read", { ids: items.filter((i) => !i.read).map((i) => i.id).slice(0, 200) }),
     onSuccess: () => qc.invalidateQueries(),
