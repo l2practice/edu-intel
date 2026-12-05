@@ -74,7 +74,7 @@ function setup() {
 
 function doGet() { return out_({ ok: true, message: 'EduIntel: trình quét Drive đang chạy.' }); }
 
-const VERSION = 4;
+const VERSION = 5;
 
 // Thiếu quyền nào (người dùng bỏ tick ở màn hình cấp quyền)? Trả về null nếu đủ.
 function missingScopes_() {
@@ -93,6 +93,9 @@ function doPost(e) {
     const missing = missingScopes_();
     if (missing) return out_({ ok: false, message: missing });
     if (req.action === 'ping') return out_({ ok: true, version: VERSION, folder: DriveApp.getFolderById(DEST_FOLDER_ID).getName(), worker: api_('/api/import/check', { sourceFileIds: [] }) ? 'ok' : '?' });
+    if (req.action === 'list') return out_(list_(req.kind === 'folder' ? 'folder' : 'file', String(req.id || '')));
+    if (req.action === 'copy') return out_(copy_(String(req.id || '')));
+    if (req.action === 'file') return out_(file_(String(req.copyId || ''), String(req.group || '')));
     if (req.action === 'resend') return out_(resend_(req.items || []));
     if (req.action === 'sheet') return out_(sheet_(req.columns || [], req.rows || []));
     if (req.action !== 'scan' || !/^[A-Za-z0-9_-]{10,100}$/.test(String(req.id))) return out_({ ok: false, message: 'bad request' });
@@ -127,6 +130,54 @@ function scan_(kind, id) {
     try { const x = importOne_(f, dest); if (x.duplicate) result.duplicates++; else result.imported.push(x); } catch (err) { result.errors.push(f.getName() + ': ' + err); }
   });
   return result;
+}
+
+// ── Từng bước (EduIntel gọi lần lượt để hiện tiến trình, mỗi bước vài giây) ──
+// 1) list: liệt kê tệp trong link (chưa chép gì).
+function list_(kind, id) {
+  if (!/^[A-Za-z0-9_-]{10,100}$/.test(id)) return { ok: false, message: 'bad id' };
+  const files = [];
+  let title = '';
+  try {
+    if (kind === 'folder') { const fo = DriveApp.getFolderById(id); title = fo.getName(); collect_(fo, files, 0); }
+    else { const f = DriveApp.getFileById(id); title = f.getName(); files.push(f); }
+  } catch (err) {
+    return { ok: false, message: 'Không mở được link bằng tài khoản Google của bạn (chưa được chia sẻ, hoặc link sai): ' + err };
+  }
+  const usable = [], skipped = [];
+  files.forEach(function (f) { if (TYPES[f.getMimeType()]) usable.push({ id: f.getId(), name: f.getName(), size: f.getSize() }); else skipped.push(f.getName()); });
+  const known = usable.length ? api_('/api/import/check', { sourceFileIds: usable.map(function (f) { return f.id; }) }).known : [];
+  usable.forEach(function (f) { f.known = known.indexOf(f.id) >= 0; });
+  return { ok: true, title: title, files: usable.slice(0, 40), skipped: skipped };
+}
+
+// 2) copy: chép một tệp vào thư mục của bạn và ghi nhận trong EduIntel (chưa gửi AI).
+function copy_(id) {
+  if (!/^[A-Za-z0-9_-]{10,100}$/.test(id)) return { ok: false, message: 'bad id' };
+  const f = DriveApp.getFileById(id);
+  let mime = f.getMimeType(), name = f.getName(), blob;
+  if (TYPES[mime] === 'pdf') { blob = f.getAs('application/pdf'); mime = 'application/pdf'; name = name + '.pdf'; }
+  else if (TYPES[mime]) blob = f.getBlob();
+  else return { ok: false, message: 'Định dạng không hỗ trợ: ' + name };
+  let sharedBy = '';
+  try { const o = f.getOwner(); sharedBy = o ? o.getEmail() : ''; } catch (e) {}
+  const dest = DriveApp.getFolderById(DEST_FOLDER_ID);
+  const copy = dest.createFile(blob).setName(name);
+  copy.setDescription('EduIntel · từ ' + f.getUrl() + (sharedBy ? ' · ' + sharedBy : ''));
+  const bytes = blob.getBytes();
+  const r = api_('/api/import/file', {
+    sourceFileId: f.getId(), driveFileId: copy.getId(), driveUrl: copy.getUrl(), fileName: name, mimeType: mime,
+    sizeBytes: bytes.length, sha256: hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes)), sharedBy: sharedBy, contentB64: null,
+  });
+  if (r.duplicate) copy.setTrashed(true);
+  return { ok: true, name: name, docId: r.id, copyId: r.duplicate ? null : copy.getId(), duplicate: !!r.duplicate, group: r.group || null };
+}
+
+// 4) file: xếp bản sao vào thư mục con theo nhóm.
+function file_(copyId, group) {
+  if (!copyId || !group) return { ok: true, moved: false };
+  DriveApp.getFileById(copyId).moveTo(subfolder_(DriveApp.getFolderById(DEST_FOLDER_ID), group.slice(0, 100)));
+  return { ok: true, moved: true };
 }
 
 function collect_(folder, out, depth) {
@@ -201,13 +252,17 @@ function sheet_(columns, rows) {
 // Tệp bạn bấm "AI trích xuất" sau khi đã nhập: gửi lại nội dung từ bản sao trong thư mục của bạn.
 function resend_(items) {
   let n = 0;
+  const messages = [];
   items.forEach(function (p) {
     try {
       const bytes = DriveApp.getFileById(p.driveFileId).getBlob().getBytes();
-      if (bytes.length <= MAX_AI_BYTES) { api_('/api/import/content', { id: p.id, contentB64: Utilities.base64Encode(bytes) }); n++; }
-    } catch (e) { console.error(p.id + ': ' + e); }
+      if (bytes.length > MAX_AI_BYTES) { messages.push('Tệp quá lớn để gửi AI (' + Math.round(bytes.length / 1048576) + ' MB)'); return; }
+      const r = api_('/api/import/content', { id: p.id, contentB64: Utilities.base64Encode(bytes) });
+      n++;
+      if (r && r.ok === false && r.message) messages.push(r.message);
+    } catch (e) { messages.push(String(e)); }
   });
-  return { ok: true, resent: n };
+  return { ok: true, resent: n, messages: messages };
 }
 
 function api_(path, body) {

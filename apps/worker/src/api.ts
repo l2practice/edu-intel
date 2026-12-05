@@ -976,18 +976,8 @@ route("POST", "/api/import/scan", async (c) => {
   return json(r);
 });
 
-/**
- * Paste a whole Zalo message from the Khoa: scan every Drive link in it (files → Drive + AI), turn
- * each numbered line into a register row (kind, number, subject, group, deadline, file link) and
- * append the rows to the owner's Google Sheet "Sổ công văn" through their Apps Script.
- */
-route("POST", "/api/import/message", async (c, _p, uid) => {
-  const b = z.object({ text: z.string().min(10).max(20_000) }).parse(await readJson(c.req));
-  const msg = parseZaloMessage(b.text, vnDateOf(c.now));
-  if (!msg.links.length && !msg.rows.length) throw new HttpError(400, "nothing_found", "Không thấy link Google Drive hay danh sách văn bản đánh số (1. …, 2. …) trong nội dung đã dán");
-  const scans: Record<string, unknown>[] = [];
-  for (const l of msg.links.slice(0, 3)) scans.push({ link: l.url, ...(await callScript(c, { action: "scan", kind: l.kind, id: l.id })) });
-
+/** Build the register rows for a parsed message and append them to the owner's Sheet (no scanning). */
+async function writeRegister(c: Ctx, uid: string, msg: ReturnType<typeof parseZaloMessage>) {
   // Match rows to imported files; group from the file's AI reading, else titles (AI if allowed), else keywords.
   const docs = await c.store.query<PrivateDocument>(COL.privateDocs(uid), { orderBy: [{ field: "createdAt", dir: "desc" }], limit: 300 });
   const matched = msg.rows.map((r) => docs.find((d) => matchesRow(r, d)) ?? null);
@@ -1016,8 +1006,73 @@ route("POST", "/api/import/message", async (c, _p, uid) => {
     });
     if (typeof sheet.sheetUrl === "string") await c.store.commit([{ type: "merge", col: COL.secrets(uid), id: "importer", data: { sheetUrl: sheet.sheetUrl } }]);
   }
+  return { rows, sheet };
+}
+
+const MessageBody = z.object({ text: z.string().min(10).max(20_000) });
+function parseMessageOrThrow(c: Ctx, text: string) {
+  const msg = parseZaloMessage(text, vnDateOf(c.now));
+  if (!msg.links.length && !msg.rows.length) throw new HttpError(400, "nothing_found", "Không thấy link Google Drive hay danh sách văn bản đánh số (1. …, 2. …) trong nội dung đã dán");
+  return msg;
+}
+
+/**
+ * "Quét & ghi sổ" runs as short steps driven by the browser (each well under Cloudflare's 100 s
+ * limit), so the owner sees progress and one slow file cannot fail the whole scan:
+ *   plan → for each new file: copy → analyze → file → finish (register + Sheet).
+ */
+route("POST", "/api/import/plan", async (c) => {
+  const msg = parseMessageOrThrow(c, MessageBody.parse(await readJson(c.req)).text);
+  const files: { link: number; id: string; name: string; size: number; known: boolean }[] = [];
+  const links: { url: string; title: string; ok: boolean; message?: string; skipped: string[] }[] = [];
+  for (const [i, l] of msg.links.slice(0, 3).entries()) {
+    const r = await callScript(c, { action: "list", kind: l.kind, id: l.id });
+    if (r.ok === false && /bad request/.test(String(r.message))) throw new HttpError(409, "script_outdated", "Apps Script đang là bản cũ (chưa có quét từng bước). Bấm “Tạo mã Apps Script”, dán mã mới thay toàn bộ mã cũ, Lưu, rồi Deploy → Manage deployments → ✏️ → Version: New version → Deploy.");
+    links.push({ url: l.url, title: String(r.title ?? ""), ok: r.ok !== false, ...(r.ok === false ? { message: String(r.message ?? "") } : {}), skipped: Array.isArray(r.skipped) ? (r.skipped as string[]).slice(0, 50) : [] });
+    for (const f of Array.isArray(r.files) ? (r.files as { id: string; name: string; size: number; known: boolean }[]) : []) if (!files.some((x) => x.id === f.id)) files.push({ link: i, id: String(f.id), name: String(f.name), size: Number(f.size) || 0, known: !!f.known });
+  }
+  return json({ receivedDate: msg.receivedDate, rows: msg.rows.length, links, files });
+});
+
+const StepBody = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("copy"), fileId: z.string().regex(/^[A-Za-z0-9_-]{10,100}$/) }),
+  z.object({ action: z.literal("analyze"), docId: z.string().regex(/^doc_[a-f0-9]{8,64}$/) }),
+  z.object({ action: z.literal("file"), docId: z.string().regex(/^doc_[a-f0-9]{8,64}$/) }),
+]);
+route("POST", "/api/import/step", async (c, _p, uid) => {
+  const b = StepBody.parse(await readJson(c.req));
+  if (b.action === "copy") {
+    const r = await callScript(c, { action: "copy", id: b.fileId });
+    if (r.ok === false) return json({ ok: false, message: String(r.message ?? "Không chép được tệp") });
+    return json({ ok: true, docId: r.docId ?? null, name: r.name ?? null, duplicate: !!r.duplicate, message: r.duplicate ? "Đã có trong EduIntel (cùng nội dung) — bỏ bản sao" : "Đã chép vào thư mục của bạn" });
+  }
+  const d = (await c.store.get<PrivateDocument>(COL.privateDocs(uid), b.docId))?.data;
+  if (!d || d.source !== "drive_import") throw new HttpError(404, "not_found");
+  if (b.action === "analyze") {
+    if (d.extraction) return json({ ok: true, group: d.category, topic: d.extraction.topic ?? null, message: "AI đã đọc trước đó" });
+    const gate = cloudAiDecision(d, await loadPrefs(c.store, uid));
+    if (!gate.allowed) return json({ ok: true, skipped: true, group: null, message: `Bỏ qua AI: ${GATE_MESSAGE[gate.reason]}` });
+    await c.store.commit([{ type: "merge", col: COL.privateDocs(uid), id: d.id, data: { aiRequested: true, updatedAt: c.now.toISOString() } }]);
+    const r = await callScript(c, { action: "resend", items: [{ id: d.id, driveFileId: d.driveFileId }] }).catch((e: Error) => ({ ok: false, message: e.message }) as Record<string, unknown>);
+    const after = (await c.store.get<PrivateDocument>(COL.privateDocs(uid), d.id))?.data;
+    if (after?.extraction) return json({ ok: true, group: after.category, topic: after.extraction.topic ?? null, message: `AI đã đọc${after.extraction.topic ? `: ${after.extraction.topic}` : ""}` });
+    const why = Array.isArray(r.messages) && r.messages.length ? String(r.messages[0]) : typeof r.message === "string" ? r.message : "Apps Script không gửi lại tệp";
+    return json({ ok: false, group: null, message: `AI chưa đọc được: ${why}` });
+  }
+  // file: the AI's group, else the file name's keywords; unclassified copies stay in the main folder.
+  const group = d.category ?? classifyTitleByKeywords(d.fileName).group;
+  if (!group) return json({ ok: true, moved: false, group: null, message: "Chưa rõ nhóm — để ở thư mục chính" });
+  const r = await callScript(c, { action: "file", copyId: d.driveFileId, group });
+  if (r.ok === false) return json({ ok: false, group, message: String(r.message ?? "Không xếp được thư mục") });
+  if (!d.category) await c.store.commit([{ type: "merge", col: COL.privateDocs(uid), id: d.id, data: { category: group, updatedAt: c.now.toISOString() } }]);
+  return json({ ok: true, moved: true, group, message: `Đã xếp vào “${group}”` });
+});
+
+route("POST", "/api/import/finish", async (c, _p, uid) => {
+  const msg = parseMessageOrThrow(c, MessageBody.parse(await readJson(c.req)).text);
+  const { rows, sheet } = await writeRegister(c, uid, msg);
   await c.store.commit([audit("owner", "import_message", null, `${msg.links.length} links, ${rows.length} rows`, c.now)]);
-  return json({ receivedDate: msg.receivedDate, scans, rows, sheet });
+  return json({ receivedDate: msg.receivedDate, rows, sheet });
 });
 
 /** Bearer check for the Apps Script (constant-time via HMAC verify). Returns the importer settings. */
