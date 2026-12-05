@@ -1036,7 +1036,8 @@ route("POST", "/api/import/plan", async (c) => {
 const StepBody = z.discriminatedUnion("action", [
   z.object({ action: z.literal("copy"), fileId: z.string().regex(/^[A-Za-z0-9_-]{10,100}$/) }),
   z.object({ action: z.literal("analyze"), docId: z.string().regex(/^doc_[a-f0-9]{8,64}$/) }),
-  z.object({ action: z.literal("file"), docId: z.string().regex(/^doc_[a-f0-9]{8,64}$/) }),
+  // text: the pasted message, so a file named only "2311.pdf" is classified from its row's subject.
+  z.object({ action: z.literal("file"), docId: z.string().regex(/^doc_[a-f0-9]{8,64}$/), text: z.string().max(20_000).optional() }),
 ]);
 route("POST", "/api/import/step", async (c, _p, uid) => {
   const b = StepBody.parse(await readJson(c.req));
@@ -1051,6 +1052,7 @@ route("POST", "/api/import/step", async (c, _p, uid) => {
     if (d.extraction) return json({ ok: true, group: d.category, topic: d.extraction.topic ?? null, message: "AI đã đọc trước đó" });
     const gate = cloudAiDecision(d, await loadPrefs(c.store, uid));
     if (!gate.allowed) return json({ ok: true, skipped: true, group: null, message: `Bỏ qua AI: ${GATE_MESSAGE[gate.reason]}` });
+    if (d.sizeBytes > MAX_AI_IMPORT_BYTES) return json({ ok: true, skipped: true, group: null, message: `Bỏ qua AI: tệp lớn (${Math.round(d.sizeBytes / 1048576)} MB, AI chỉ đọc tệp ≤ 8 MB) — mở trên Drive để đọc` });
     await c.store.commit([{ type: "merge", col: COL.privateDocs(uid), id: d.id, data: { aiRequested: true, updatedAt: c.now.toISOString() } }]);
     const r = await callScript(c, { action: "resend", items: [{ id: d.id, driveFileId: d.driveFileId }] }).catch((e: Error) => ({ ok: false, message: e.message }) as Record<string, unknown>);
     const after = (await c.store.get<PrivateDocument>(COL.privateDocs(uid), d.id))?.data;
@@ -1058,13 +1060,20 @@ route("POST", "/api/import/step", async (c, _p, uid) => {
     const why = Array.isArray(r.messages) && r.messages.length ? String(r.messages[0]) : typeof r.message === "string" ? r.message : "Apps Script không gửi lại tệp";
     return json({ ok: false, group: null, message: `AI chưa đọc được: ${why}` });
   }
-  // file: the AI's group, else the file name's keywords; unclassified copies stay in the main folder.
-  const group = d.category ?? classifyTitleByKeywords(d.fileName).group;
+  // file: the AI's group, else the matching message row's subject, else the file name (keywords).
+  const row = b.text ? parseZaloMessage(b.text, vnDateOf(c.now)).rows.find((r) => matchesRow(r, d)) : undefined;
+  const byRow = row ? classifyTitleByKeywords(`${row.kind ?? ""} ${row.subject}`) : null;
+  const group = d.category ?? byRow?.group ?? classifyTitleByKeywords(d.fileName).group;
+  // A file the AI did not read still gets the number and subject the Khoa wrote in the message.
+  const fill: Record<string, unknown> = {};
+  if (!d.category && group) fill.category = group;
+  if (row && !d.subject) fill.subject = row.subject.slice(0, 500);
+  if (row?.number && !d.number) fill.number = row.number.slice(0, 100);
+  if (Object.keys(fill).length) await c.store.commit([{ type: "merge", col: COL.privateDocs(uid), id: d.id, data: { ...fill, updatedAt: c.now.toISOString() } }]);
   if (!group) return json({ ok: true, moved: false, group: null, message: "Chưa rõ nhóm — để ở thư mục chính" });
   const r = await callScript(c, { action: "file", copyId: d.driveFileId, group });
   if (r.ok === false) return json({ ok: false, group, message: String(r.message ?? "Không xếp được thư mục") });
-  if (!d.category) await c.store.commit([{ type: "merge", col: COL.privateDocs(uid), id: d.id, data: { category: group, updatedAt: c.now.toISOString() } }]);
-  return json({ ok: true, moved: true, group, message: `Đã xếp vào “${group}”` });
+  return json({ ok: true, moved: true, group, message: `Đã xếp vào “${group}”${!d.category && byRow?.group ? " (theo trích yếu trong tin nhắn)" : ""}` });
 });
 
 route("POST", "/api/import/finish", async (c, _p, uid) => {
@@ -1102,6 +1111,8 @@ route(
 );
 
 const MAX_IMPORT_BYTES = 200 * 1024 * 1024;
+/** Same as the Apps Script MAX_AI_BYTES: larger copies are never sent to AI. */
+const MAX_AI_IMPORT_BYTES = 8 * 1024 * 1024;
 const ImportFile = z.object({
   sourceFileId: z.string().min(5).max(200),
   driveFileId: z.string().min(5).max(200),

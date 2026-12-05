@@ -801,6 +801,24 @@ describe("Drive importer (owner's Apps Script)", () => {
     expect(((await (await call(store, e, "GET", "/api/import/settings")).json()) as { sheetUrl: string }).sheetUrl).toContain("SHEET123");
   });
 
+  it("step: a big file skips AI (not an error) and is classified from its row in the message", async () => {
+    const store = new MemoryStore();
+    await setup(store);
+    const SCRIPT = "https://script.google.com/macros/s/AKfycbxBIGBIGBIGBIGBIGBIGBIG12345/exec";
+    await call(store, e, "PUT", "/api/import/settings", { scriptUrl: SCRIPT });
+    const seen: { action: string; group?: string }[] = [];
+    const { f } = mockFetch({ [SCRIPT]: async (req) => { seen.push((await req.json()) as { action: string }); return new Response(JSON.stringify({ ok: true, moved: true })); } });
+    const imp = (await (await call(store, e, "POST", "/api/import/file", file({ fileName: "2311.pdf", sizeBytes: 37 * 1024 * 1024, contentB64: null, sha256: "f".repeat(64) }), undefined, bearer())).json()) as { id: string };
+    const ai = (await (await call(store, e, "POST", "/api/import/step", { action: "analyze", docId: imp.id }, f)).json()) as { ok: boolean; skipped: boolean; message: string };
+    expect(ai).toMatchObject({ ok: true, skipped: true, message: expect.stringContaining("37 MB") });
+    expect(seen).toEqual([]); // no resend for a file AI will not read
+    const text = "1. Quyết định số 2311 V/v ban hành Quy chế đánh giá, xếp loại chất lượng viên chức.\nxem tại https://drive.google.com/drive/folders/1cn4xQXSpz9EdyOLMsklBMyQUS0tjLx_L";
+    const m = (await (await call(store, e, "POST", "/api/import/step", { action: "file", docId: imp.id, text }, f)).json()) as { moved: boolean; group: string };
+    expect(m).toMatchObject({ moved: true, group: "Tổ chức – Hành chính và Nhân sự" });
+    expect(seen[0]).toMatchObject({ action: "file", group: "Tổ chức – Hành chính và Nhân sự" });
+    expect((await store.get<PrivateDocument>(COL.privateDocs("owner-1"), imp.id))!.data).toMatchObject({ category: "Tổ chức – Hành chính và Nhân sự", number: "2311", subject: expect.stringContaining("Quy chế đánh giá") });
+  });
+
   it("plan: an outdated Apps Script (no step actions) gets a clear re-deploy instruction", async () => {
     const store = new MemoryStore();
     await setup(store);
