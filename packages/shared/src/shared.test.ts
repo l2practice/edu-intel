@@ -70,7 +70,7 @@ describe("time", () => {
     // 16:59:59Z = 23:59:59 VN on the 28th; 17:00:00Z = 00:00 VN on the 29th
     expect(vnDateOf("2026-11-28T16:59:59Z")).toBe("2026-11-28");
     expect(vnDateOf("2026-11-28T17:00:00Z")).toBe("2026-11-29");
-    expect(formatVnDateTime("2026-11-28T17:00:00Z")).toBe("29/11/2026 00:00:00 (UTC+7)");
+    expect(formatVnDateTime("2026-11-28T17:00:00Z")).toBe("29/11/2026 00:00");
     expect(formatVnDateTime(null)).toBe("Chưa có");
   });
   it("date-only arithmetic is timezone-free", () => {

@@ -59,8 +59,10 @@ export function formatVnDateTime(instant: IsoInstant | null | undefined, opts: {
   const ms = Date.parse(instant);
   if (Number.isNaN(ms)) return "Không hợp lệ";
   const p = vnParts(instant);
-  const s = `${pad(p.day)}/${pad(p.month)}/${p.year} ${pad(p.hour)}:${pad(p.minute)}:${pad(p.second)}`;
-  return opts.suffix === false ? s : `${s} (UTC+7)`;
+  // Owner's preference: compact "dd/mm/yyyy HH:mm" — the whole app is in Vietnam time, so no
+  // seconds and no "(UTC+7)" suffix (opts kept for call-site compatibility).
+  void opts;
+  return `${pad(p.day)}/${pad(p.month)}/${p.year} ${pad(p.hour)}:${pad(p.minute)}`;
 }
 
 /** "DD/MM/YYYY" for a date-only legal date. */

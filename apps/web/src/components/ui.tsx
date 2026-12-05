@@ -335,7 +335,13 @@ export function DocumentCard({ item, onOpen, selected }: { item: ItemView; onOpe
         {item.legal && <LegalStatusBadge status={item.legal.status} verification={item.legal.statusVerification} />}
         {item.alsoSeenIn.length > 0 && <Badge>+{item.alsoSeenIn.length} nguồn</Badge>}
         {item.kind !== "legal" && item.policy && item.policy.score >= 3 && (
-          <Badge tone="warn" title="Tin có nhắc đến văn bản / quyết sách"><FileText size={15} aria-hidden /> {item.policy.refs[0] ?? "Văn bản/chính sách"}</Badge>
+          item.policy.refs[0] ? (
+            <a href={`https://www.google.com/search?q=${encodeURIComponent(`"${item.policy.refs[0]}"`)}`} target="_blank" rel="noopener noreferrer nofollow" onClick={(e) => e.stopPropagation()} title={`Tìm “${item.policy.refs[0]}” trên Google`} className="relative z-10 hover:underline">
+              <Badge tone="warn"><FileText size={15} aria-hidden /> {item.policy.refs[0]}</Badge>
+            </a>
+          ) : (
+            <Badge tone="warn" title="Tin có nhắc đến văn bản / quyết sách"><FileText size={15} aria-hidden /> Văn bản/chính sách</Badge>
+          )
         )}
         {(item.aiBrief?.status === "draft" || item.aiBrief?.status === "proposal") && <Badge tone="warn">{item.aiBrief.status === "draft" ? "Dự thảo" : "Đề xuất"}</Badge>}
         {item.pinned && <Pin size={13} className="text-brand" aria-label="Đã ghim" />}

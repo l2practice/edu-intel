@@ -1,4 +1,4 @@
-import { type Evidence, formatDateOnly, formatVnDateTime, type LegalEvent } from "@eduintel/shared";
+import { type Evidence, formatDateOnly, formatVnDateTime, type LegalEvent, legalRefs } from "@eduintel/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, BellRing, Check, ExternalLink, Eye, EyeOff, FileDown, FileText, Loader2, Pin, Sparkles, Star, Upload, X } from "lucide-react";
 import { PdfViewer } from "./PdfViewer";
@@ -108,6 +108,7 @@ export function ItemDetail({ id, onClose }: { id: string; onClose: () => void })
             <a href={it.canonicalUrl} target="_blank" rel="noopener noreferrer nofollow" className="mt-1 inline-flex items-center gap-1 text-sm text-brand hover:underline">
               Mở trang văn bản <ExternalLink size={13} aria-hidden />
             </a>
+            <MentionedDocs it={it} glance={d.analysis?.output.glance ?? null} summary={d.analysis?.output.summary ?? []} />
             {it.legal && it.legal.attachments.length > 0 && (
               <div className="sticky top-[57px] z-10 -mx-4 mt-3 flex flex-wrap gap-2 border-y border-line bg-card/95 px-4 py-2.5 backdrop-blur sm:top-[57px]" aria-label="Tải văn bản gốc">
                 {it.legal.attachments.some((a) => /\.pdf$/i.test(a.label)) && (
@@ -297,6 +298,24 @@ function AnalyzeNow({ itemId, upgrade }: { itemId: string; upgrade?: boolean }) 
         </Button>
       </div>
       {problem && <p className="text-bad">Không phân tích được: {problem}</p>}
+    </div>
+  );
+}
+
+/** Legal documents mentioned in the item or its AI summary → Google search, to open the full text. */
+function MentionedDocs({ it, glance, summary }: { it: Detail["item"]; glance: StoredAnalysis["output"]["glance"] | null; summary: { text: string }[] }) {
+  const own = it.legal?.identity.number ?? null;
+  const texts = [it.title, it.excerpt, glance?.tldr, ...(glance?.sections.flatMap((s) => s.items.map((i) => `${i.label ?? ""} ${i.text} ${i.quote ?? ""}`)) ?? []), ...summary.map((x) => x.text)];
+  const refs = legalRefs(...texts).filter((r) => r.label !== own);
+  if (!refs.length) return null;
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-1.5" aria-label="Văn bản được nhắc đến">
+      <span className="text-xs font-medium text-muted">Văn bản được nhắc đến:</span>
+      {refs.map((r) => (
+        <a key={r.label} href={r.url} target="_blank" rel="noopener noreferrer nofollow" title={`Tìm “${r.label}” trên Google`} className="inline-flex items-center gap-1 rounded-md border border-warn/40 bg-warn-bg px-2 py-0.5 text-xs font-semibold text-warn hover:underline">
+          <FileText size={13} aria-hidden /> {r.label}
+        </a>
+      ))}
     </div>
   );
 }

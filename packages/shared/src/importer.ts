@@ -72,14 +72,22 @@ function setup() {
 
 function doGet() { return out_({ ok: true, message: 'EduIntel: trình quét Drive đang chạy.' }); }
 
+const VERSION = 3;
+
 function doPost(e) {
   let req;
   try { req = JSON.parse(e.postData.contents); } catch (err) { return out_({ ok: false, message: 'bad json' }); }
   if (!req || req.secret !== SECRET) return out_({ ok: false, message: 'secret mismatch' });
-  if (req.action === 'resend') return out_(resend_(req.items || []));
-  if (req.action === 'sheet') return out_(sheet_(req.columns || [], req.rows || []));
-  if (req.action !== 'scan' || !/^[A-Za-z0-9_-]{10,100}$/.test(String(req.id))) return out_({ ok: false, message: 'bad request' });
-  return out_(scan_(req.kind === 'folder' ? 'folder' : 'file', String(req.id)));
+  try {
+    if (req.action === 'ping') return out_({ ok: true, version: VERSION, folder: DriveApp.getFolderById(DEST_FOLDER_ID).getName(), worker: api_('/api/import/check', { sourceFileIds: [] }) ? 'ok' : '?' });
+    if (req.action === 'resend') return out_(resend_(req.items || []));
+    if (req.action === 'sheet') return out_(sheet_(req.columns || [], req.rows || []));
+    if (req.action !== 'scan' || !/^[A-Za-z0-9_-]{10,100}$/.test(String(req.id))) return out_({ ok: false, message: 'bad request' });
+    return out_(scan_(req.kind === 'folder' ? 'folder' : 'file', String(req.id)));
+  } catch (err) {
+    // Always answer JSON so EduIntel can show what went wrong (instead of Google's HTML error page).
+    return out_({ ok: false, message: 'Lỗi trong Apps Script: ' + err });
+  }
 }
 
 function scan_(kind, id) {

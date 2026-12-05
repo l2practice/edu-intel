@@ -938,15 +938,34 @@ async function callScript(c: Ctx, body: Record<string, unknown>): Promise<Record
     throw new HttpError(502, "script_unreachable", "Không gọi được Apps Script");
   }
   if (!r.ok) throw new HttpError(502, "script_http", `Apps Script trả HTTP ${r.status}`);
+  const text = await r.text();
   let j: Record<string, unknown> & { ok?: boolean; message?: string };
   try {
-    j = (await r.json()) as typeof j;
+    j = JSON.parse(text) as typeof j;
   } catch {
-    throw new HttpError(502, "script_not_json", "Apps Script không trả JSON — kiểm tra Deploy: Web app, Who has access = Anyone");
+    throw new HttpError(502, "script_not_json", scriptHtmlReason(text, r.url));
   }
   if (j.message === "secret mismatch") throw new HttpError(502, "script_secret", "Sai mật khẩu — dán lại đúng mã vừa tạo và Deploy lại (Manage deployments → New version)");
+  if (typeof j.message === "string" && /bad_importer_token/.test(j.message))
+    throw new HttpError(502, "script_secret", "Mật khẩu trong Apps Script khác với EduIntel (thường do bấm “Tạo mã” nhiều lần). Bấm “Tạo mã Apps Script” một lần, dán mã đó thay toàn bộ mã cũ, Lưu, rồi Deploy → Manage deployments → ✏️ → Version: New version → Deploy.");
   return j;
 }
+
+/** Google answered an HTML page instead of the script's JSON: say which one and how to fix it. */
+export function scriptHtmlReason(html: string, finalUrl: string): string {
+  const title = /<title>([^<]{0,200})<\/title>/i.exec(html)?.[1]?.trim() ?? "";
+  const text = `${title} ${html.slice(0, 4000)}`;
+  if (/accounts\.google\.com|ServiceLogin|Sign in|Đăng nhập/i.test(text) || /accounts\.google\.com/.test(finalUrl))
+    return "Google đòi đăng nhập: Web app chưa mở cho “Anyone”. Vào Deploy → Manage deployments → ✏️ → Who has access: Anyone (không phải “Anyone with Google account”) → Deploy.";
+  if (/Script function not found: doPost/i.test(text)) return "Mã trong Apps Script là bản cũ (không có doPost). Dán lại mã mới nhất rồi Deploy → Manage deployments → ✏️ → Version: New version → Deploy.";
+  if (/authoriz|cấp quyền|permission/i.test(text))
+    return "Apps Script chưa được cấp quyền: trong trình soạn thảo chọn hàm setup → Run → Allow (mã mới cần thêm quyền Google Sheets), rồi Deploy → Manage deployments → ✏️ → New version → Deploy.";
+  if (/not found|không tìm thấy|404/i.test(title)) return "Không tìm thấy Web app: link sai hoặc bản deploy đã bị xoá. Dán lại Web app URL mới nhất.";
+  return `Apps Script trả trang HTML thay vì JSON${title ? ` (“${title.slice(0, 120)}”)` : ""}. Kiểm tra: đã chạy setup và cấp quyền, Deploy dạng Web app, Execute as Me, Who has access = Anyone, và dán đúng Web app URL (…/exec).`;
+}
+
+/** Owner's "Kiểm tra kết nối": the script answers, can open the folder, and can call the Worker back. */
+route("POST", "/api/import/ping", async (c) => json(await callScript(c, { action: "ping" })));
 
 route("POST", "/api/import/scan", async (c) => {
   const b = z.object({ url: z.string().min(10).max(500) }).parse(await readJson(c.req));

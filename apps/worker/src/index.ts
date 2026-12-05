@@ -22,7 +22,8 @@ export default {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
     let res: Response;
     try {
-      if (!url.pathname.startsWith("/api/")) res = new Response("Not found", { status: 404 });
+      // The Worker only serves the API; its bare address sends people to the web app.
+      if (!url.pathname.startsWith("/api/")) res = url.pathname === "/" && env.APP_URL ? Response.redirect(env.APP_URL, 302) : new Response("Not found", { status: 404 });
       else res = await dispatch({ req, env, store: makeStore(env), url, now: new Date() });
     } catch (e) {
       res = errorResponse(e);
