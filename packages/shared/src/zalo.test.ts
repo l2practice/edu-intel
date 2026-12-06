@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyTitleByKeywords, matchesRow, parseZaloMessage } from "./zaloMessage";
+import { classifyTitleByKeywords, matchesRow, parseZaloMessage, receivedDateFrom, splitDocKind } from "./zaloMessage";
 
 // The Khoa's message as the owner pasted it (01/12/2026).
 const MSG = `Truong Hoat
@@ -61,5 +61,12 @@ describe("keyword groups for the 02/12 message", () => {
     expect(classifyTitleByKeywords("Thông báo V/v thay đổi lịch học của các lớp hình thức đào tạo thường xuyên").topic).toBe("Điều chỉnh kế hoạch học tập (nghỉ lễ, dạy bù, đổi phòng)");
     expect(classifyTitleByKeywords("Công văn V/v triển khai thực hiện Nghị quyết số 51-NQ/ĐU ngày 06/8/2026 của Ban chấp hành Đảng bộ Trường").topic).toBe("Sinh hoạt Đảng và phong trào");
     expect(classifyTitleByKeywords("Kế hoạch V/v kế hoạch lịch thi kết thúc học phần học kỳ 1").topic).toBe("Lịch thi và phân công coi thi");
+  });
+  it("received date comes only from 'VB ĐẾN', never from a deadline inside a subject", () => {
+    const m = parseZaloMessage("1. Công văn số 2332 V/v góp ý … gửi về khoa trước 16h00 ngày 03/12/2026.\nlink https://drive.google.com/drive/folders/1usGfnqSMC8tY4USUb0Pia1tvElu1ekjm", "2026-12-06");
+    expect(m.receivedDate).toBe("2026-12-06");
+    expect(receivedDateFrom("VB ĐẾN 26.11.2026")).toBe("2026-11-26");
+    expect(splitDocKind("Công văn V/v triển khai")).toEqual({ kind: "Công văn", rest: "V/v triển khai" });
+    expect(splitDocKind("2241 P.pdf")).toEqual({ kind: null, rest: "2241 P.pdf" });
   });
 });

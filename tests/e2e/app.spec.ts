@@ -139,8 +139,10 @@ test("DNU: upload a PDF in DEMO, set a deadline → task, open the in-app viewer
   await page.getByLabel("Trích yếu").fill("Nộp đề cương chi tiết học phần");
   await page.getByLabel("Hạn thực hiện (tạo việc + nhắc)").fill("2026-12-10");
   await page.getByRole("button", { name: "Lưu thông tin" }).click();
-  await expect(page.getByText("Hạn 10/12/2026")).toBeVisible();
-  await page.getByRole("button", { name: "Xem" }).first().click();
+  // Register-style table: the deadline sits in the Hạn column, the subject in Trích yếu.
+  const row = page.getByRole("row").filter({ hasText: "Nộp đề cương chi tiết học phần" });
+  await expect(row.getByRole("cell", { name: "10/12/2026" })).toBeVisible();
+  await row.getByRole("button", { name: "Xem tệp" }).click();
   await expect(page.getByRole("dialog", { name: /Xem cv-123.pdf/ })).toBeVisible();
   await page.getByRole("button", { name: "Đóng trình xem" }).click();
   await page.evaluate(() => { history.pushState({}, "", "/viec-can-lam"); dispatchEvent(new PopStateEvent("popstate")); });

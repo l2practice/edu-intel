@@ -42,6 +42,7 @@ import {
   driveFolderIdFrom,
   driveLinkFrom,
   parseZaloMessage,
+  receivedDateFrom,
   matchesRow,
   classifyTitleByKeywords,
   REGISTER_COLUMNS,
@@ -1099,7 +1100,10 @@ route("POST", "/api/import/step", async (c, _p, uid) => {
 });
 
 route("POST", "/api/import/finish", async (c, _p, uid) => {
-  const msg = parseMessageOrThrow(c, MessageBody.parse(await readJson(c.req)).text);
+  const b = MessageBody.extend({ titles: z.array(z.string().max(300)).max(5).optional() }).parse(await readJson(c.req));
+  const msg = parseMessageOrThrow(c, b.text);
+  // The message often stops at the link; the Drive folder is named "VB ĐẾN dd.mm.yyyy".
+  if (!receivedDateFrom(b.text)) msg.receivedDate = receivedDateFrom((b.titles ?? []).join(" ")) ?? msg.receivedDate;
   const { rows, sheet, toFile } = await writeRegister(c, uid, msg);
   await c.store.commit([audit("owner", "import_message", null, `${msg.links.length} links, ${rows.length} rows`, c.now)]);
   return json({ receivedDate: msg.receivedDate, rows, sheet, toFile });

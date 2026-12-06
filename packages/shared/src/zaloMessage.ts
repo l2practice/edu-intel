@@ -24,8 +24,8 @@ export interface ParsedMessage {
   receivedDate: string | null; // YYYY-MM-DD
 }
 
-const KINDS = ["Quyết định", "Công văn", "Kế hoạch", "Thông báo", "Giấy mời", "Hướng dẫn", "Tờ trình", "Báo cáo", "Biên bản", "Nghị quyết", "Chỉ thị", "Quy chế", "Quy định", "Thông tư", "Nghị định", "Công điện", "Chương trình"];
-const KIND_RE = new RegExp(`^(${KINDS.join("|")})(?:\\s+số)?\\s+([0-9][\\w./-]*)\\s*[:,-]?\\s*(.*)$`, "iu");
+export const MESSAGE_DOC_KINDS = ["Quyết định", "Công văn", "Kế hoạch", "Thông báo", "Giấy mời", "Hướng dẫn", "Tờ trình", "Báo cáo", "Biên bản", "Nghị quyết", "Chỉ thị", "Quy chế", "Quy định", "Thông tư", "Nghị định", "Công điện", "Chương trình"];
+const KIND_RE = new RegExp(`^(${MESSAGE_DOC_KINDS.join("|")})(?:\\s+số)?\\s+([0-9][\\w./-]*)\\s*[:,-]?\\s*(.*)$`, "iu");
 
 export function parseZaloMessage(text: string, todayIso: string): ParsedMessage {
   const t = text.replace(/\r/g, "");
@@ -43,7 +43,7 @@ export function parseZaloMessage(text: string, todayIso: string): ParsedMessage 
     if (!cur) return;
     const raw = cur.text.replace(/\s+/g, " ").trim();
     const m = KIND_RE.exec(raw);
-    const kind = m ? KINDS.find((k) => k.toLowerCase() === m[1]!.toLowerCase()) ?? m[1]! : null;
+    const kind = m ? MESSAGE_DOC_KINDS.find((k) => k.toLowerCase() === m[1]!.toLowerCase()) ?? m[1]! : null;
     rows.push({ stt: cur.stt, kind, number: m ? m[2]!.replace(/[.,]+$/, "") : null, subject: (m ? m[3]! : raw).trim() || raw, raw });
     cur = null;
   };
@@ -61,10 +61,22 @@ export function parseZaloMessage(text: string, todayIso: string): ParsedMessage 
   }
   flush();
 
-  const d = /VB\s*ĐẾN\s*(\d{1,2})[./-](\d{1,2})[./-](\d{4})/iu.exec(t) ?? /\b(\d{1,2})[./](\d{1,2})[./](20\d{2})\b/.exec(t);
-  const pad = (x: string) => x.padStart(2, "0");
-  const receivedDate = d ? `${d[3]}-${pad(d[2]!)}-${pad(d[1]!)}` : todayIso;
+  // Only an explicit "VB ĐẾN dd.mm.yyyy" (the Drive folder's name) is the received date: other dates
+  // in the message are deadlines or issue dates ("gửi về khoa trước 16h00 ngày 03/12/2026").
+  const receivedDate = receivedDateFrom(t) ?? todayIso;
   return { links, rows, receivedDate };
+}
+
+/** "VB ĐẾN 26.11.2026" → "2026-11-26" (also works on the Drive folder title). */
+export function receivedDateFrom(text: string): string | null {
+  const d = /VB\s*ĐẾN\s*(\d{1,2})[./-](\d{1,2})[./-](\d{4})/iu.exec(text);
+  return d ? `${d[3]}-${d[2]!.padStart(2, "0")}-${d[1]!.padStart(2, "0")}` : null;
+}
+
+/** "Công văn V/v …" → { kind: "Công văn", rest: "V/v …" } (subjects filled from the Khoa's message). */
+export function splitDocKind(subject: string): { kind: string | null; rest: string } {
+  const k = MESSAGE_DOC_KINDS.find((x) => subject.toLowerCase().startsWith(`${x.toLowerCase()} `));
+  return k ? { kind: k, rest: subject.slice(k.length).trim() } : { kind: null, rest: subject };
 }
 
 /** Keyword fallback for the owner's taxonomy (used when AI may not read the titles). Order matters. */
