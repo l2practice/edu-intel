@@ -1,6 +1,6 @@
-import { diffDays, DNU_GROUP_LABELS, DNU_GROUPS, driveImporterScript, formatDateOnly, formatVnDateTime, type PrivateDocument, relativeVi, type Source, type SourceState, vnDateOf } from "@eduintel/shared";
+import { diffDays, DNU_GROUP_LABELS, splitDocKind, DNU_GROUPS, driveImporterScript, formatDateOnly, formatVnDateTime, type PrivateDocument, relativeVi, type Source, type SourceState, vnDateOf } from "@eduintel/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Eye, Link2, Lock, Sparkles, Upload } from "lucide-react";
+import { Download, Eye, Link2, Lock, Search, Sparkles, Upload } from "lucide-react";
 import { PdfViewer } from "../components/PdfViewer";
 import { useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -135,7 +135,7 @@ export function DnuDocsPage() {
             )}
           </Card>
 
-          <section aria-label="Tài liệu">
+          <section aria-label="Tài liệu" className="min-w-0">
             <div className="mb-2 flex flex-wrap items-center gap-2">
               <h2 className="font-semibold text-navy">Tài liệu ({docs.length})</h2>
               <label className="sr-only" htmlFor="doc-filter">Lọc</label>
@@ -151,7 +151,21 @@ export function DnuDocsPage() {
               </div>
             </div>
             {docs.length === 0 ? <EmptyState title="Chưa có tài liệu" icon={<Lock size={24} aria-hidden />}>Tài liệu tải lên chỉ bạn xem được.</EmptyState> : (
-              <ul className="grid gap-2">{docs.map((d) => <DocRow key={d.id} d={d} />)}</ul>
+              <div className="overflow-x-auto rounded-lg border border-line bg-card">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-line text-left text-xs text-muted">
+                      <th className="hidden px-3 py-2 font-medium md:table-cell">Ngày nhận</th>
+                      <th className="hidden px-2 py-2 font-medium md:table-cell">Loại · Số</th>
+                      <th className="px-3 py-2 font-medium md:px-2">Trích yếu</th>
+                      <th className="px-2 py-2 font-medium">Hạn</th>
+                      {group === "none" && <th className="px-2 py-2 font-medium">Dời sang nhóm</th>}
+                      <th className="px-3 py-2 text-right font-medium"><span className="sr-only">Mở tệp, chi tiết</span></th>
+                    </tr>
+                  </thead>
+                  {docs.map((d) => <DocRow key={d.id} d={d} showMove={group === "none"} />)}
+                </table>
+              </div>
             )}
           </section>
         </div>
@@ -226,7 +240,7 @@ function useScanRun(onChange: () => void, useAi: boolean) {
         }
       }
       set({ current: "Ghi Sổ công văn (Google Sheet)…" });
-      const result = await post<FinishResult>("/api/import/finish", { text });
+      const result = await post<FinishResult>("/api/import/finish", { text, titles: plan.links.map((l) => l.title) });
       // Documents imported earlier that just got their group from the message: file them into folders too.
       let moved = 0;
       for (const [j, docId] of result.toFile.entries()) {
@@ -437,7 +451,29 @@ function DocStats({ docs, tasks }: { docs: PrivateDocument[]; tasks: { id: strin
   );
 }
 
-function DocRow({ d }: { d: PrivateDocument }) {
+function IconBtn({ label, onClick, disabled, pressed, children }: { label: string; onClick: () => void; disabled?: boolean; pressed?: boolean; children: React.ReactNode }) {
+  return (
+    <button type="button" aria-label={label} title={label} aria-pressed={pressed} onClick={onClick} disabled={disabled} className={`inline-flex h-11 w-11 items-center justify-center rounded-lg text-muted hover:bg-bg hover:text-ink disabled:opacity-40 md:h-9 md:w-9 ${pressed ? "bg-bg text-brand" : ""}`}>
+      {children}
+    </button>
+  );
+}
+
+/** Google Drive mark (three-colour triangle), drawn inline. */
+function DriveIcon() {
+  return (
+    <svg width="20" height="18" viewBox="0 0 87.3 78" aria-hidden>
+      <path d="M6.6 66.85 10.45 73.5c.8 1.4 1.95 2.5 3.3 3.3L27.5 53H0c0 1.55.4 3.1 1.2 4.5z" fill="#0066da" />
+      <path d="M43.65 25 29.9 1.2c-1.35.8-2.5 1.9-3.3 3.3L1.2 48.5A9 9 0 0 0 0 53h27.5z" fill="#00ac47" />
+      <path d="M73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5H59.8l5.85 11.5z" fill="#ea4335" />
+      <path d="M43.65 25 57.4 1.2C56.05.4 54.5 0 52.9 0H34.4c-1.6 0-3.15.45-4.5 1.2z" fill="#00832d" />
+      <path d="M59.8 53H27.5L13.75 76.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc" />
+      <path d="M73.4 26.5 60.7 4.5c-.8-1.4-1.95-2.5-3.3-3.3L43.65 25 59.8 53h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00" />
+    </svg>
+  );
+}
+
+function DocRow({ d, showMove }: { d: PrivateDocument; showMove: boolean }) {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState(false);
@@ -446,6 +482,18 @@ function DocRow({ d }: { d: PrivateDocument }) {
   const upd = useMutation({ mutationFn: (b: Partial<PrivateDocument>) => patch(`/api/docs/${d.id}`, b), onSuccess: inv });
   const remove = useMutation({ mutationFn: () => del(`/api/docs/${d.id}?confirm=${d.id}`), onSuccess: inv });
   const analyze = useMutation({ mutationFn: () => post<{ ok: boolean; message: string }>(`/api/docs/${d.id}/analyze`), onSuccess: inv });
+  // Manual "Dời": set the group, then move the Drive copy into that group's folder (imports only).
+  const move = useMutation({
+    mutationFn: async (category: string) => {
+      await patch(`/api/docs/${d.id}`, { category });
+      if (d.source === "drive_import") await post("/api/import/step", { action: "file", docId: d.id });
+    },
+    onSettled: inv,
+  });
+  const { kind, rest } = splitDocKind(d.subject ?? "");
+  const kindNo = [kind, d.number].filter(Boolean).join(" ");
+  const received = formatDateOnly(vnDateOf(new Date(d.createdAt)));
+  const attachment = /(^|[^a-zà-ỹ])(kèm|kem)([^a-zà-ỹ]|$)/i.test(d.fileName);
   const nn = (v: string) => (v.trim() ? v.trim() : null);
   const save = () => upd.mutate({ subject: nn(form.subject), number: nn(form.number), issuer: nn(form.issuer), signatory: nn(form.signatory), issuedDate: nn(form.issuedDate), deadline: nn(form.deadline), category: nn(form.category), unit: nn(form.unit), notes: nn(form.notes) });
   const applyAi = () => {
@@ -469,29 +517,44 @@ function DocRow({ d }: { d: PrivateDocument }) {
   const inp = "h-10 w-full rounded-lg border border-line bg-bg px-2 text-sm";
   const today = vnDateOf(appNow());
   return (
-    <li className="rounded-lg border border-line bg-card p-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" onClick={() => setOpen((o) => !o)} className="min-w-0 flex-1 text-left" aria-expanded={open}>
-          <div className="truncate text-sm font-medium">{d.subject ?? d.fileName}</div>
-          <div className="text-xs text-muted tabular">{[d.number, d.issuer, d.issuedDate && formatDateOnly(d.issuedDate)].filter(Boolean).join(" · ") || d.fileName}</div>
-        </button>
-        {d.deadline && <Badge tone={d.deadline < today ? "bad" : diffDays(today, d.deadline) <= 3 ? "warn" : "info"}>Hạn {formatDateOnly(d.deadline)}</Badge>}
-        <Badge tone={d.classification === "confidential" ? "bad" : d.classification === "internal" ? "warn" : "ok"}>{CLASS_LABEL[d.classification]}</Badge>
-        {d.category && <Badge>{d.category}</Badge>}
-        {d.extraction?.topic && <Badge tone="info">{d.extraction.topic}</Badge>}
-        {imported && <Badge tone="info" title={d.sharedBy ? `Được chia sẻ bởi ${d.sharedBy}` : undefined}>Từ Drive chia sẻ</Badge>}
-        {d.extraction && <Badge tone="info">AI đã đọc</Badge>}
-        {d.aiRequested && !d.extraction && <Badge tone="warn">Chờ Apps Script gửi tệp cho AI</Badge>}
-        {imported ? (
-          <Button variant="ghost" onClick={openDrive} disabled={!d.driveUrl}><Eye size={14} aria-hidden /> Mở trên Drive</Button>
-        ) : (
-          (d.mimeType === "application/pdf" || d.mimeType.startsWith("image/")) && <Button variant="ghost" onClick={() => setView(true)} disabled={!d.driveFileId}><Eye size={14} aria-hidden /> Xem</Button>
+    <tbody className="border-b border-line/60 last:border-0">
+      <tr className="align-top">
+        <td className="hidden whitespace-nowrap px-3 py-2 tabular text-muted md:table-cell">{received}</td>
+        <td className="hidden whitespace-nowrap px-2 py-2 font-medium md:table-cell">{kindNo || "—"}</td>
+        <td className="min-w-0 px-3 py-2 md:px-2">
+          <div className="text-xs text-muted md:hidden">{[kindNo, received].filter(Boolean).join(" · ")}</div>
+          <button type="button" onClick={() => setOpen((o) => !o)} className="text-left hover:text-brand" aria-expanded={open} title="Xem / sửa chi tiết">
+            {rest || d.fileName}
+          </button>
+          {attachment && rest && <span className="ml-1 text-xs text-muted">(văn bản kèm: {d.fileName})</span>}
+          {d.classification === "confidential" && <span className="ml-1"><Badge tone="bad">Mật</Badge></span>}
+          {d.extraction?.topic && <div className="text-xs text-muted">{d.extraction.topic}</div>}
+        </td>
+        <td className={`whitespace-nowrap px-2 py-2 tabular ${!d.deadline ? "text-muted" : d.deadline < today ? "font-medium text-bad" : diffDays(today, d.deadline) <= 3 ? "font-medium text-warn" : ""}`}>{d.deadline ? formatDateOnly(d.deadline) : "—"}</td>
+        {showMove && (
+          <td className="px-2 py-2">
+            <select aria-label={`Dời ${d.fileName} sang nhóm`} className="h-9 max-w-[12rem] rounded-lg border border-line bg-bg px-2 text-sm" value="" disabled={move.isPending} onChange={(e) => e.target.value && move.mutate(e.target.value)}>
+              <option value="">{move.isPending ? "Đang dời…" : "Dời…"}</option>
+              {DNU_GROUPS.map((g) => <option key={g.id} value={g.label}>{g.short}</option>)}
+            </select>
+            {move.isError && <div className="text-xs text-bad">{move.error instanceof ApiError ? move.error.message : "Lỗi"}</div>}
+          </td>
         )}
-        <Button variant="ghost" onClick={() => setOpen((o) => !o)}>{open ? "Thu gọn" : "Chi tiết"}</Button>
-      </div>
+        <td className="whitespace-nowrap px-2 py-1 text-right">
+          {imported ? (
+            <IconBtn label="Mở trên Google Drive" onClick={openDrive} disabled={!d.driveUrl}><DriveIcon /></IconBtn>
+          ) : (d.mimeType === "application/pdf" || d.mimeType.startsWith("image/")) ? (
+            <IconBtn label="Xem tệp" onClick={() => setView(true)} disabled={!d.driveFileId}><Eye size={18} aria-hidden /></IconBtn>
+          ) : (
+            <IconBtn label="Tải tệp" onClick={() => void download()} disabled={!d.driveFileId}><Download size={18} aria-hidden /></IconBtn>
+          )}
+          <IconBtn label={open ? "Thu gọn chi tiết" : "Chi tiết"} onClick={() => setOpen((o) => !o)} pressed={open}><Search size={18} aria-hidden /></IconBtn>
+        </td>
+      </tr>
       {view && <PdfViewer title={d.fileName} apiPath={`/api/docs/${d.id}/download?inline=1`} onClose={() => setView(false)} />}
       {open && (
-        <div className="mt-3 grid gap-3 border-t border-line pt-3">
+        <tr><td colSpan={99} className="px-3 pb-3">
+        <div className="grid gap-3 border-t border-line pt-3">
           <div className="grid gap-2 md:grid-cols-3">
             <label className="grid gap-1 text-xs md:col-span-3">Trích yếu<input className={inp} value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })} /></label>
             <label className="grid gap-1 text-xs">Số ký hiệu<input className={inp} value={form.number} onChange={(e) => setForm({ ...form, number: e.target.value })} /></label>
@@ -499,7 +562,13 @@ function DocRow({ d }: { d: PrivateDocument }) {
             <label className="grid gap-1 text-xs">Người ký<input className={inp} value={form.signatory} onChange={(e) => setForm({ ...form, signatory: e.target.value })} /></label>
             <label className="grid gap-1 text-xs">Ngày ban hành<input type="date" className={inp} value={form.issuedDate} onChange={(e) => setForm({ ...form, issuedDate: e.target.value })} /></label>
             <label className="grid gap-1 text-xs font-medium">Hạn thực hiện (tạo việc + nhắc)<input type="date" className={inp} value={form.deadline} onChange={(e) => setForm({ ...form, deadline: e.target.value })} /></label>
-            <label className="grid gap-1 text-xs">Loại (VD: Đào tạo, Khảo thí)<input className={inp} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} /></label>
+            <label className="grid gap-1 text-xs">Nhóm
+              <select className={inp} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
+                <option value="">Chưa phân nhóm</option>
+                {DNU_GROUPS.map((g) => <option key={g.id} value={g.label}>{g.label}</option>)}
+                {form.category && !DNU_GROUP_LABELS.includes(form.category) && <option value={form.category}>{form.category}</option>}
+              </select>
+            </label>
             <label className="grid gap-1 text-xs md:col-span-2">Đơn vị liên quan<input className={inp} value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} /></label>
             <label className="grid gap-1 text-xs md:col-span-3">Ghi chú<textarea rows={2} className="rounded-lg border border-line bg-bg p-2 text-sm" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></label>
           </div>
@@ -539,8 +608,9 @@ function DocRow({ d }: { d: PrivateDocument }) {
           )}
           <div className="text-xs text-muted tabular">{d.fileName} · {(d.sizeBytes / 1024).toFixed(0)} KB · tải lên {formatVnDateTime(d.createdAt)} · SHA-256 {d.sha256.slice(0, 12)}…</div>
         </div>
+        </td></tr>
       )}
-    </li>
+    </tbody>
   );
 }
 
