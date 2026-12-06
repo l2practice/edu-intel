@@ -2,7 +2,7 @@
  * Caches ONLY the static app shell (same-origin GET of built assets). It never caches API
  * responses (other origin, and marked no-store) or private documents. On logout the page
  * posts {type:"clear"} and every cache is deleted. */
-const CACHE = "eduintel-shell-v2";
+const CACHE = "eduintel-shell-v3";
 // Paths relative to the SW scope, so the app works at "/" (Cloudflare) or "/edu-intel/" (GitHub Pages).
 const BASE = new URL(self.registration.scope).pathname;
 const SHELL = ["", "index.html", "manifest.webmanifest", "icon.svg"].map((p) => BASE + p);
@@ -25,8 +25,9 @@ self.addEventListener("fetch", (e) => {
   if (url.pathname.startsWith(BASE + "api/")) return;
   const isAsset = url.pathname.startsWith(BASE + "assets/") || SHELL.includes(url.pathname);
   if (e.request.mode === "navigate") {
-    // SPA navigation: network first, fall back to cached shell when offline.
-    e.respondWith(fetch(e.request).catch(() => caches.match(BASE + "index.html")));
+    // SPA navigation: network first, revalidated with the server (cache: "no-cache") so a page
+    // cached during a deploy is never shown again; fall back to the cached shell when offline.
+    e.respondWith(fetch(e.request.url, { cache: "no-cache", credentials: "same-origin" }).catch(() => caches.match(BASE + "index.html")));
     return;
   }
   if (!isAsset) return;
