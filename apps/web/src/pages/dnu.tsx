@@ -4,7 +4,7 @@ import { AlertCircle, Download, Eye, Link2, Lock, Paperclip, Search, Sparkles, U
 import { PdfViewer } from "../components/PdfViewer";
 import { useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Badge, Button, Card, EmptyState, ErrorState, type ItemView, PageHeader, Skeleton, StatTile } from "../components/ui";
+import { Badge, Button, Card, EmptyState, ErrorState, type ItemView, PageHeader, Skeleton, StatTile, Tip } from "../components/ui";
 import { ListWithDetail } from "./lists";
 import { appNow } from "../lib/clock";
 import { ApiError, api, apiRaw, del, get, mode, patch, post } from "../lib/api";
@@ -458,9 +458,11 @@ function DocStats({ docs, tasks }: { docs: PrivateDocument[]; tasks: { id: strin
 
 function IconBtn({ label, onClick, disabled, pressed, children }: { label: string; onClick: () => void; disabled?: boolean; pressed?: boolean; children: React.ReactNode }) {
   return (
-    <button type="button" aria-label={label} title={label} aria-pressed={pressed} onClick={onClick} disabled={disabled} className={`inline-flex h-11 w-11 items-center justify-center rounded-lg text-muted hover:bg-bg hover:text-ink disabled:opacity-40 md:h-9 md:w-9 ${pressed ? "bg-bg text-brand" : ""}`}>
+    <Tip text={label} align="right">
+    <button type="button" aria-label={label} aria-pressed={pressed} onClick={onClick} disabled={disabled} className={`inline-flex h-11 w-11 items-center justify-center rounded-lg text-muted hover:bg-bg hover:text-ink disabled:opacity-40 md:h-9 md:w-9 ${pressed ? "bg-bg text-brand" : ""}`}>
       {children}
     </button>
+    </Tip>
   );
 }
 
@@ -526,9 +528,9 @@ function DocRow({ d, attachments, showMove }: { d: PrivateDocument; attachments:
     <tbody className="border-b border-line/60 last:border-0">
       <tr className="align-top">
         <td className="hidden whitespace-nowrap px-3 py-2 tabular text-muted md:table-cell">{received}</td>
-        <td className="hidden whitespace-nowrap px-2 py-2 font-medium md:table-cell" title={kindNo || undefined}>{d.number ?? "—"}</td>
+        <td className="hidden whitespace-nowrap px-2 py-2 font-medium md:table-cell"><Tip text={kindNo}><span tabIndex={kind ? 0 : undefined}>{kind && <span className="sr-only">{kind} </span>}{d.number ?? "—"}</span></Tip></td>
         <td className="min-w-0 px-3 py-2 md:px-2">
-          <div className="text-xs text-muted md:hidden" title={kindNo || undefined}>{[d.number && `Số ${d.number}`, received].filter(Boolean).join(" · ")}</div>
+          <div className="text-xs text-muted md:hidden">{[kindNo, received].filter(Boolean).join(" · ")}</div>
           <button type="button" onClick={() => setOpen((o) => !o)} className="text-left hover:text-brand" aria-expanded={open} title="Xem / sửa chi tiết">
             {rest || d.fileName}
           </button>

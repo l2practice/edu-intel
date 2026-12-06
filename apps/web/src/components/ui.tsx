@@ -464,3 +464,19 @@ export function StatTile({ label, value, hint, tone = "neutral" }: { label: stri
     </div>
   );
 }
+
+/**
+ * Instant hover/focus hint (the native `title` waits ~1 s). Shown above the element so it stays
+ * inside scrollable tables; the text is also read by screen readers.
+ */
+export function Tip({ text, align = "left", children }: { text: string | null | undefined; align?: "left" | "right"; children: ReactNode }) {
+  if (!text) return <>{children}</>;
+  return (
+    <span className="group/tip relative inline-flex">
+      {children}
+      <span role="tooltip" className={`pointer-events-none absolute bottom-full z-30 mb-1 hidden whitespace-nowrap rounded-md bg-ink px-2 py-1 text-xs font-normal text-card shadow-lg group-focus-within/tip:block group-hover/tip:block ${align === "right" ? "right-0" : "left-0"}`}>
+        {text}
+      </span>
+    </span>
+  );
+}
