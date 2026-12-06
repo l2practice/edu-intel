@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyTitleByKeywords, matchesRow, parseZaloMessage, receivedDateFrom, splitDocKind } from "./zaloMessage";
+import { classifyTitleByKeywords, groupWithAttachments, matchesRow, parseZaloMessage, receivedDateFrom, splitDocKind } from "./zaloMessage";
 
 // The Khoa's message as the owner pasted it (01/12/2026).
 const MSG = `Truong Hoat
@@ -68,5 +68,10 @@ describe("keyword groups for the 02/12 message", () => {
     expect(receivedDateFrom("VB ĐẾN 26.11.2026")).toBe("2026-11-26");
     expect(splitDocKind("Công văn V/v triển khai")).toEqual({ kind: "Công văn", rest: "V/v triển khai" });
     expect(splitDocKind("2241 P.pdf")).toEqual({ kind: null, rest: "2241 P.pdf" });
+  });
+  it("groups a document's 'kèm' files under it (one row per document)", () => {
+    const d = (fileName: string, number: string | null, subject: string | null) => ({ fileName, number, subject });
+    const g = groupWithAttachments([d("2210 - Kèm quy che.pdf", "2210", "Quyết định V/v Quy chế"), d("2210.pdf", "2210", "Quyết định V/v Quy chế"), d("2242.pdf", "2242", "Thông báo V/v lịch học"), d("x.pdf", null, null), d("y.pdf", null, null)]);
+    expect(g.map((x) => [x.main.fileName, x.attachments.map((a) => a.fileName)])).toEqual([["2210.pdf", ["2210 - Kèm quy che.pdf"]], ["2242.pdf", []], ["x.pdf", []], ["y.pdf", []]]);
   });
 });

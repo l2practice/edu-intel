@@ -131,3 +131,27 @@ export function matchesRow(row: RegisterRow, doc: { fileName: string; number: st
 }
 
 export const REGISTER_COLUMNS = ["Ngày nhận", "Loại", "Số", "Trích yếu", "Nhóm", "Loại cụ thể", "Hạn (AI đọc)", "Tệp", "Thư mục", "STT trong tin", "Ghi chú"] as const;
+
+const ATTACHMENT_RE = /(^|[^a-zà-ỹ])(kèm|kem)([^a-zà-ỹ]|$)/i;
+
+/**
+ * One entry per document: files sharing its number and subject (the Khoa's "kèm" attachments) are
+ * listed under the main file instead of repeating the row.
+ */
+export function groupWithAttachments<T extends { fileName: string; number: string | null; subject: string | null }>(list: T[]): { main: T; attachments: T[] }[] {
+  const out: { main: T; attachments: T[] }[] = [];
+  const byKey = new Map<string, { main: T; attachments: T[] }>();
+  for (const d of list) {
+    const key = d.number && d.subject ? `${d.number}|${d.subject}` : null;
+    const g = key ? byKey.get(key) : undefined;
+    if (!g) {
+      const e = { main: d, attachments: [] as T[] };
+      out.push(e);
+      if (key) byKey.set(key, e);
+    } else if (ATTACHMENT_RE.test(g.main.fileName) && !ATTACHMENT_RE.test(d.fileName)) {
+      g.attachments.push(g.main); // the main file came second
+      g.main = d;
+    } else g.attachments.push(d);
+  }
+  return out;
+}
