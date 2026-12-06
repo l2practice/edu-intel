@@ -1,6 +1,6 @@
-import { diffDays, DNU_GROUP_LABELS, splitDocKind, DNU_GROUPS, driveImporterScript, formatDateOnly, formatVnDateTime, type PrivateDocument, relativeVi, type Source, type SourceState, vnDateOf } from "@eduintel/shared";
+import { diffDays, DNU_GROUP_LABELS, groupWithAttachments, splitDocKind, DNU_GROUPS, driveImporterScript, formatDateOnly, formatVnDateTime, type PrivateDocument, relativeVi, type Source, type SourceState, vnDateOf } from "@eduintel/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Download, Eye, Link2, Lock, Search, Sparkles, Upload } from "lucide-react";
+import { AlertCircle, Download, Eye, Link2, Lock, Paperclip, Search, Sparkles, Upload } from "lucide-react";
 import { PdfViewer } from "../components/PdfViewer";
 import { useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -11,6 +11,8 @@ import { ApiError, api, apiRaw, del, get, mode, patch, post } from "../lib/api";
 
 interface DriveStatus { state: "not_configured" | "not_connected" | "connected" | "reconnect_required" | "local_memory"; connectedAt: string | null; message: string }
 const ACCEPT = ".pdf,.docx,.xlsx,.png,.jpg,.jpeg";
+/** Same as the Apps Script MAX_AI_BYTES: larger imported copies are never sent to AI. */
+const AI_READ_LIMIT_BYTES = 8 * 1024 * 1024;
 const CLASS_LABEL = { public: "Công khai", internal: "Nội bộ", confidential: "Mật" } as const;
 
 async function sha256File(f: File): Promise<string> {
@@ -82,6 +84,9 @@ export function DnuDocsPage() {
     .filter((d) => group === "all" || (group === "none" ? !DNU_GROUP_LABELS.includes(d.category ?? "") : d.category === group))
     .filter((d) => !filter || `${d.fileName} ${d.subject ?? ""} ${d.category ?? ""} ${d.extraction?.topic ?? ""} ${d.unit ?? ""} ${d.number ?? ""}`.toLowerCase().includes(filter.toLowerCase()));
 
+  const entries = groupWithAttachments(docs);
+  const countIn = (pred: (d: PrivateDocument) => boolean) => groupWithAttachments(all.filter(pred)).length;
+
   return (
     <>
       <PageHeader title="Công văn DNU" subtitle="Lưu bản gốc riêng tư trên Google Drive của bạn (quyền drive.file, thư mục riêng, không tạo liên kết chia sẻ). Phân loại trước khi dùng AI: mặc định Nội bộ; tài liệu Mật không bao giờ gửi tới AI đám mây." loadedAt={q.data?.asOf ?? null} />
@@ -137,13 +142,13 @@ export function DnuDocsPage() {
 
           <section aria-label="Tài liệu" className="min-w-0">
             <div className="mb-2 flex flex-wrap items-center gap-2">
-              <h2 className="font-semibold text-navy">Tài liệu ({docs.length})</h2>
+              <h2 className="font-semibold text-navy">Tài liệu ({entries.length})</h2>
               <label className="sr-only" htmlFor="doc-filter">Lọc</label>
               <input id="doc-filter" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Lọc theo tên, đơn vị, số…" className="ml-auto h-10 rounded-lg border border-line bg-card px-3 text-sm" />
             </div>
             <div role="tablist" aria-label="Nhóm công văn" className="mb-3 overflow-x-auto border-b border-line">
               <div className="flex min-w-max gap-1">
-                {[{ id: "all", label: "Tất cả", n: all.length }, ...DNU_GROUPS.map((g) => ({ id: g.id, label: g.short, n: all.filter((d) => d.category === g.label).length })), { id: "none", label: "Chưa phân nhóm", n: all.filter((d) => !DNU_GROUP_LABELS.includes(d.category ?? "")).length }].map((t) => (
+                {[{ id: "all", label: "Tất cả", n: countIn(() => true) }, ...DNU_GROUPS.map((g) => ({ id: g.id, label: g.short, n: countIn((d) => d.category === g.label) })), { id: "none", label: "Chưa phân nhóm", n: countIn((d) => !DNU_GROUP_LABELS.includes(d.category ?? "")) }].map((t) => (
                   <button key={t.id} type="button" role="tab" aria-selected={tab === t.id || (t.id === "all" && group === "all")} onClick={() => setTab(t.id)} className={`min-h-11 whitespace-nowrap border-b-[3px] px-3 pt-2 text-sm ${tab === t.id || (t.id === "all" && group === "all") ? "border-brand font-bold text-brand" : "border-transparent text-muted hover:text-ink"}`}>
                     {t.label} <span className="ml-0.5 rounded-full bg-bg px-1.5 text-xs">{t.n}</span>
                   </button>
@@ -156,14 +161,14 @@ export function DnuDocsPage() {
                   <thead>
                     <tr className="border-b border-line text-left text-xs text-muted">
                       <th className="hidden px-3 py-2 font-medium md:table-cell">Ngày nhận</th>
-                      <th className="hidden px-2 py-2 font-medium md:table-cell">Loại · Số</th>
+                      <th className="hidden px-2 py-2 font-medium md:table-cell">Số</th>
                       <th className="px-3 py-2 font-medium md:px-2">Trích yếu</th>
                       <th className="px-2 py-2 font-medium">Hạn</th>
                       {group === "none" && <th className="px-2 py-2 font-medium">Dời sang nhóm</th>}
                       <th className="px-3 py-2 text-right font-medium"><span className="sr-only">Mở tệp, chi tiết</span></th>
                     </tr>
                   </thead>
-                  {docs.map((d) => <DocRow key={d.id} d={d} showMove={group === "none"} />)}
+                  {entries.map((x) => <DocRow key={x.main.id} d={x.main} attachments={x.attachments} showMove={group === "none"} />)}
                 </table>
               </div>
             )}
@@ -473,7 +478,7 @@ function DriveIcon() {
   );
 }
 
-function DocRow({ d, showMove }: { d: PrivateDocument; showMove: boolean }) {
+function DocRow({ d, attachments, showMove }: { d: PrivateDocument; attachments: PrivateDocument[]; showMove: boolean }) {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState(false);
@@ -492,8 +497,9 @@ function DocRow({ d, showMove }: { d: PrivateDocument; showMove: boolean }) {
   });
   const { kind, rest } = splitDocKind(d.subject ?? "");
   const kindNo = [kind, d.number].filter(Boolean).join(" ");
+  // Copies over the AI size limit are kept and linked, but only the owner can read them.
+  const needsReading = d.source === "drive_import" && !d.extraction && d.sizeBytes > AI_READ_LIMIT_BYTES;
   const received = formatDateOnly(vnDateOf(new Date(d.createdAt)));
-  const attachment = /(^|[^a-zà-ỹ])(kèm|kem)([^a-zà-ỹ]|$)/i.test(d.fileName);
   const nn = (v: string) => (v.trim() ? v.trim() : null);
   const save = () => upd.mutate({ subject: nn(form.subject), number: nn(form.number), issuer: nn(form.issuer), signatory: nn(form.signatory), issuedDate: nn(form.issuedDate), deadline: nn(form.deadline), category: nn(form.category), unit: nn(form.unit), notes: nn(form.notes) });
   const applyAi = () => {
@@ -520,14 +526,23 @@ function DocRow({ d, showMove }: { d: PrivateDocument; showMove: boolean }) {
     <tbody className="border-b border-line/60 last:border-0">
       <tr className="align-top">
         <td className="hidden whitespace-nowrap px-3 py-2 tabular text-muted md:table-cell">{received}</td>
-        <td className="hidden whitespace-nowrap px-2 py-2 font-medium md:table-cell">{kindNo || "—"}</td>
+        <td className="hidden whitespace-nowrap px-2 py-2 font-medium md:table-cell" title={kindNo || undefined}>{d.number ?? "—"}</td>
         <td className="min-w-0 px-3 py-2 md:px-2">
-          <div className="text-xs text-muted md:hidden">{[kindNo, received].filter(Boolean).join(" · ")}</div>
+          <div className="text-xs text-muted md:hidden" title={kindNo || undefined}>{[d.number && `Số ${d.number}`, received].filter(Boolean).join(" · ")}</div>
           <button type="button" onClick={() => setOpen((o) => !o)} className="text-left hover:text-brand" aria-expanded={open} title="Xem / sửa chi tiết">
             {rest || d.fileName}
           </button>
-          {attachment && rest && <span className="ml-1 text-xs text-muted">(văn bản kèm: {d.fileName})</span>}
+          {attachments.map((a) => (
+            <a key={a.id} href={a.driveUrl ?? undefined} target="_blank" rel="noopener noreferrer" className="mt-0.5 flex items-center gap-1 text-xs text-brand hover:underline" title="Mở tệp kèm trên Google Drive">
+              <Paperclip size={12} aria-hidden /> {a.fileName}
+            </a>
+          ))}
           {d.classification === "confidential" && <span className="ml-1"><Badge tone="bad">Mật</Badge></span>}
+          {needsReading && (
+            <span className="ml-1 inline-flex items-center gap-0.5 whitespace-nowrap text-xs font-medium text-warn" title={`Tệp lớn (${Math.round(d.sizeBytes / 1048576)} MB) nên AI không đọc. Mở tệp để tự đọc${d.category ? "" : " và dời vào nhóm"}.`}>
+              <AlertCircle size={13} aria-hidden /> Cần tự đọc
+            </span>
+          )}
           {d.extraction?.topic && <div className="text-xs text-muted">{d.extraction.topic}</div>}
         </td>
         <td className={`whitespace-nowrap px-2 py-2 tabular ${!d.deadline ? "text-muted" : d.deadline < today ? "font-medium text-bad" : diffDays(today, d.deadline) <= 3 ? "font-medium text-warn" : ""}`}>{d.deadline ? formatDateOnly(d.deadline) : "—"}</td>
