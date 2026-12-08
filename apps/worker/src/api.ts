@@ -1,5 +1,8 @@
 import {
   type AiSourceDoc,
+  readAdminDoc,
+  SCHOOL_YEAR_RE,
+  schoolYearOf,
   DnuTaxonomy,
   groupOfTopic,
   AssistantOutput,
@@ -730,10 +733,69 @@ route(
   "none",
 );
 
+const receivedNow = (c: Ctx) => ({ receivedDate: vnDateOf(c.now), schoolYear: schoolYearOf(vnDateOf(c.now)) });
+const DOCS_MAX = 2000;
+
+/**
+ * Documents of one năm học (?year=2026-2027; default: the current one) or of every year (?year=all,
+ * newest 2000). A year is fetched with an equality filter, so it is never cut off at a fixed count.
+ */
 route("GET", "/api/docs", async (c, _p, uid) => {
-  const rows = await c.store.query<PrivateDocument>(COL.privateDocs(uid), { orderBy: [{ field: "createdAt", dir: "desc" }], limit: 200 });
-  return json({ docs: rows, drive: await drive.driveStatus(c.store, c.env, uid), asOf: c.now.toISOString() });
+  await backfillSchoolYears(c, uid);
+  const q = c.url.searchParams.get("year") ?? schoolYearOf(vnDateOf(c.now));
+  const year = q === "all" || SCHOOL_YEAR_RE.test(q) ? q : schoolYearOf(vnDateOf(c.now));
+  const rows = (year === "all" ? await docsByCreated(c, uid, DOCS_MAX) : await docsOfSchoolYear(c, uid, year)).sort(
+    (a, b) => (b.receivedDate ?? "").localeCompare(a.receivedDate ?? "") || b.createdAt.localeCompare(a.createdAt),
+  );
+  return json({ docs: rows, year, truncated: rows.length >= DOCS_MAX, drive: await drive.driveStatus(c.store, c.env, uid), asOf: c.now.toISOString() });
 });
+
+/**
+ * Newest documents by creation time, read in pages (one Firestore query returns at most 500). Each
+ * page starts AT the last timestamp seen (inclusive) and skips ids already read, so documents that
+ * share a timestamp across a page boundary are not lost.
+ */
+async function docsByCreated(c: Ctx, uid: string, max: number): Promise<PrivateDocument[]> {
+  const out: PrivateDocument[] = [];
+  const seen = new Set<string>();
+  let atOrBefore: string | null = null;
+  while (out.length < max) {
+    const page: PrivateDocument[] = await c.store.query<PrivateDocument>(COL.privateDocs(uid), { ...(atOrBefore ? { where: [["createdAt", "<=", atOrBefore]] } : {}), orderBy: [{ field: "createdAt", dir: "desc" }], limit: 500 });
+    const fresh = page.filter((d) => !seen.has(d.id));
+    for (const d of fresh) { seen.add(d.id); out.push(d); }
+    if (page.length < 500 || !fresh.length) break;
+    atOrBefore = page[page.length - 1]!.createdAt;
+  }
+  return out.slice(0, max);
+}
+
+/** A năm học, month by month (Aug → Jul): a range on one field needs no composite index, and no month reaches 500. */
+async function docsOfSchoolYear(c: Ctx, uid: string, year: string): Promise<PrivateDocument[]> {
+  const start = Number(year.slice(0, 4));
+  const months = Array.from({ length: 12 }, (_, i) => {
+    const y = i < 5 ? start : start + 1;
+    const m = ((7 + i) % 12) + 1; // 8..12, 1..7
+    const from = `${y}-${String(m).padStart(2, "0")}-01`;
+    const to = m === 12 ? `${y + 1}-01-01` : `${y}-${String(m + 1).padStart(2, "0")}-01`;
+    return c.store.query<PrivateDocument>(COL.privateDocs(uid), { where: [["receivedDate", ">=", from], ["receivedDate", "<", to]], limit: 500 });
+  });
+  return (await Promise.all(months)).flat();
+}
+
+/** One-time: documents saved before năm học existed get a received date (the day added) and their year. */
+async function backfillSchoolYears(c: Ctx, uid: string) {
+  const mark = await c.store.get<{ schoolYear?: boolean }>(COL.prefs(uid), "migrations");
+  if (mark?.data.schoolYear) return;
+  const all = await docsByCreated(c, uid, 10_000);
+  const ops: WriteOp[] = all
+    .filter((d) => !d.schoolYear)
+    .map((d) => {
+      const received = d.receivedDate ?? vnDateOf(new Date(d.createdAt));
+      return { type: "merge" as const, col: COL.privateDocs(uid), id: d.id, data: { receivedDate: received, schoolYear: schoolYearOf(received) } };
+    });
+  ops.push({ type: "merge", col: COL.prefs(uid), id: "migrations", data: { schoolYear: true } });
+  await c.store.commit(ops);
+}
 
 /** The owner's groups (tabs) → topics (tree branches) → keywords. */
 route("GET", "/api/dnu/taxonomy", async (c, _p, uid) => {
@@ -761,7 +823,7 @@ route("PUT", "/api/dnu/taxonomy", async (c, _p, uid) => {
     const n = nextTopics.find((x) => x.id === t.id);
     if (!n || n.name !== t.name) topicTo.set(t.name, n?.name ?? null);
   }
-  const docs = await c.store.query<PrivateDocument>(COL.privateDocs(uid), { orderBy: [{ field: "createdAt", dir: "desc" }], limit: 1000 });
+  const docs = await docsByCreated(c, uid, 10_000);
   const ops: WriteOp[] = [];
   let renamed = 0;
   let ungrouped = 0;
@@ -805,7 +867,7 @@ route("POST", "/api/docs", async (c, _p, uid) => {
   const id = `doc_${b.sha256.slice(0, 24)}`;
   const doc: PrivateDocument = {
     v: SCHEMA_VERSION, id, uid, driveFileId: null, fileName: b.fileName, mimeType: b.mimeType, sizeBytes: b.sizeBytes, sha256: b.sha256, classification: b.classification,
-    cloudAiAuthorized: false, category: b.category ?? null, topic: null, done: false, year: b.year ?? null, unit: b.unit ?? null, issuer: null, number: null, signatory: null, issuedDate: null,
+    cloudAiAuthorized: false, category: b.category ?? null, topic: null, done: false, ...receivedNow(c), textRead: null, year: b.year ?? null, unit: b.unit ?? null, issuer: null, number: null, signatory: null, issuedDate: null,
     subject: null, deadline: null, notes: null, extraction: null,
     uploadState: "uploading", ocrState: b.mimeType.startsWith("image/") ? "unavailable" : "not_needed", archived: false, source: "upload", driveUrl: null, sourceFileId: null, sharedBy: null, aiRequested: false, createdAt: c.now.toISOString(), updatedAt: c.now.toISOString(),
   };
@@ -842,11 +904,12 @@ route("PUT", "/api/docs/:id/chunk", async (c, p, uid) => {
 });
 
 route("PATCH", "/api/docs/:id", async (c, p, uid) => {
-  const DocPatch = PrivateDocument.pick({ classification: true, cloudAiAuthorized: true, category: true, topic: true, done: true, year: true, unit: true, issuer: true, number: true, signatory: true, issuedDate: true, archived: true, fileName: true, subject: true, deadline: true, notes: true }).partial();
+  const DocPatch = PrivateDocument.pick({ classification: true, cloudAiAuthorized: true, category: true, topic: true, done: true, year: true, unit: true, issuer: true, number: true, signatory: true, issuedDate: true, archived: true, fileName: true, subject: true, deadline: true, notes: true, receivedDate: true }).partial();
   const b = await readPatch(c.req, DocPatch);
   const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), p.id!);
   if (!cur) throw new HttpError(404, "not_found");
   const next = { ...cur.data, ...b, updatedAt: c.now.toISOString() };
+  if ("receivedDate" in b) next.schoolYear = schoolYearOf(b.receivedDate ?? vnDateOf(new Date(cur.data.createdAt)));
   // Moving to another group drops a topic that belongs to the old one.
   if ("category" in b && !("topic" in b) && b.category !== cur.data.category) next.topic = null;
   // Confidential files can never carry a cloud-AI authorisation.
@@ -948,6 +1011,8 @@ interface ImporterDoc {
   aiForImported: boolean;
   /** "off" (default): scans classify from the message titles by keywords, with no AI call. "small": AI reads copies ≤ 8 MB. */
   scanAi?: "off" | "small";
+  /** Read each new copy's text with Google Drive OCR (no AI) to fill số, ngày, nơi ban hành, người ký. Default on. */
+  ocrScan?: boolean;
   lastSeenAt: string | null;
   imported: number;
   updatedAt: string;
@@ -958,11 +1023,11 @@ const importerDoc = async (c: Ctx) =>
 
 route("GET", "/api/import/settings", async (c) => {
   const d = await importerDoc(c);
-  return json({ configured: !!d.secretEnc && !!d.destFolderId && !!d.scriptUrl, scriptUrl: d.scriptUrl ?? null, sheetUrl: d.sheetUrl ?? null, destFolderId: d.destFolderId, domains: d.domains, aiForImported: d.aiForImported, scanAi: d.scanAi ?? "off", lastSeenAt: d.lastSeenAt, imported: d.imported, apiBase: new URL(c.req.url).origin, canStore: !!c.env.TOKEN_ENC_KEY || c.env.ENVIRONMENT === "local" });
+  return json({ configured: !!d.secretEnc && !!d.destFolderId && !!d.scriptUrl, scriptUrl: d.scriptUrl ?? null, sheetUrl: d.sheetUrl ?? null, destFolderId: d.destFolderId, domains: d.domains, aiForImported: d.aiForImported, scanAi: d.scanAi ?? "off", ocrScan: d.ocrScan ?? true, lastSeenAt: d.lastSeenAt, imported: d.imported, apiBase: new URL(c.req.url).origin, canStore: !!c.env.TOKEN_ENC_KEY || c.env.ENVIRONMENT === "local" });
 });
 
 route("PUT", "/api/import/settings", async (c) => {
-  const b = z.object({ secret: z.string().regex(/^[A-Za-z0-9_-]{24,100}$/).optional(), scriptUrl: z.string().max(300).nullable().optional(), destFolder: z.string().max(300).optional(), domains: z.array(z.string().regex(/^[a-z0-9.-]{3,100}$/i)).max(10).optional(), aiForImported: z.boolean().optional(), scanAi: z.enum(["off", "small"]).optional() }).parse(await readJson(c.req));
+  const b = z.object({ secret: z.string().regex(/^[A-Za-z0-9_-]{24,100}$/).optional(), scriptUrl: z.string().max(300).nullable().optional(), destFolder: z.string().max(300).optional(), domains: z.array(z.string().regex(/^[a-z0-9.-]{3,100}$/i)).max(10).optional(), aiForImported: z.boolean().optional(), scanAi: z.enum(["off", "small"]).optional(), ocrScan: z.boolean().optional() }).parse(await readJson(c.req));
   const d = await importerDoc(c);
   const next: ImporterDoc = { ...d, updatedAt: c.now.toISOString() };
   if (b.secret) {
@@ -984,6 +1049,7 @@ route("PUT", "/api/import/settings", async (c) => {
   }
   if (b.aiForImported !== undefined) next.aiForImported = b.aiForImported;
   if (b.scanAi !== undefined) next.scanAi = b.scanAi;
+  if (b.ocrScan !== undefined) next.ocrScan = b.ocrScan;
   await c.store.commit([{ type: "set", col: COL.secrets(c.env.OWNER_UID), id: "importer", data: next as unknown as Record<string, unknown> }, audit("owner", "importer_settings", null, Object.keys(b).join(","), c.now)]);
   return json({ ok: true, destFolderId: next.destFolderId });
 });
@@ -1045,7 +1111,7 @@ route("POST", "/api/import/scan", async (c) => {
 });
 
 /** Build the register rows for a parsed message and append them to the owner's Sheet (no scanning). */
-async function writeRegister(c: Ctx, uid: string, msg: ReturnType<typeof parseZaloMessage>) {
+async function writeRegister(c: Ctx, uid: string, msg: ReturnType<typeof parseZaloMessage>, explicitDate = false) {
   // Match rows to imported files; group from the file's AI reading, else titles (AI if allowed), else keywords.
   const docs = await c.store.query<PrivateDocument>(COL.privateDocs(uid), { orderBy: [{ field: "createdAt", dir: "desc" }], limit: 300 });
   const matched = msg.rows.map((r) => docs.find((d) => matchesRow(r, d)) ?? null);
@@ -1079,6 +1145,8 @@ async function writeRegister(c: Ctx, uid: string, msg: ReturnType<typeof parseZa
       if (!d.topic && row.topic && (d.category ?? row.group) === row.group) fill.topic = row.topic;
       if (!d.subject) fill.subject = `${r.kind ? `${r.kind} ` : ""}${r.subject}`.slice(0, 500);
       if (!d.number && r.number) fill.number = r.number.slice(0, 100);
+      // "VB ĐẾN dd.mm.yyyy" is the real received date (the copy may be made days later).
+      if (explicitDate && msg.receivedDate && d.receivedDate !== msg.receivedDate) Object.assign(fill, { receivedDate: msg.receivedDate, schoolYear: schoolYearOf(msg.receivedDate) });
       if (!Object.keys(fill).length) continue;
       ops.push({ type: "merge", col: COL.privateDocs(uid), id: d.id, data: { ...fill, updatedAt: c.now.toISOString() } });
       if (fill.category && d.source === "drive_import" && d.driveFileId && !toFile.includes(d.id)) toFile.push(d.id);
@@ -1089,6 +1157,8 @@ async function writeRegister(c: Ctx, uid: string, msg: ReturnType<typeof parseZa
   if (rows.length) {
     sheet = await callScript(c, {
       action: "sheet",
+      // One tab per năm học ("Sổ 2026-2027"); scripts before v7 ignore it and use the first tab.
+      tab: `Sổ ${schoolYearOf(msg.receivedDate ?? vnDateOf(c.now))}`,
       columns: [...REGISTER_COLUMNS],
       rows: rows.map((r) => [fmt(msg.receivedDate), r.kind ?? "", r.number ?? "", r.subject, r.group ?? "", r.topic ?? "", fmt(r.deadline), r.fileUrl ? { url: r.fileUrl, label: "Mở tệp" } : "", folderUrl ? { url: folderUrl, label: "Thư mục" } : "", r.stt, r.classifiedBy === "keywords" ? "Phân loại theo từ khoá" : ""]),
     });
@@ -1125,6 +1195,7 @@ route("POST", "/api/import/plan", async (c) => {
 const StepBody = z.discriminatedUnion("action", [
   z.object({ action: z.literal("copy"), fileId: z.string().regex(/^[A-Za-z0-9_-]{10,100}$/) }),
   z.object({ action: z.literal("analyze"), docId: z.string().regex(/^doc_[a-f0-9]{8,64}$/) }),
+  z.object({ action: z.literal("read"), docId: z.string().regex(/^doc_[a-f0-9]{8,64}$/) }),
   // text: the pasted message, so a file named only "2311.pdf" is classified from its row's subject.
   z.object({ action: z.literal("file"), docId: z.string().regex(/^doc_[a-f0-9]{8,64}$/), text: z.string().max(20_000).optional() }),
 ]);
@@ -1137,6 +1208,7 @@ route("POST", "/api/import/step", async (c, _p, uid) => {
   }
   const d = (await c.store.get<PrivateDocument>(COL.privateDocs(uid), b.docId))?.data;
   if (!d || d.source !== "drive_import") throw new HttpError(404, "not_found");
+  if (b.action === "read") return json(await readDocText(c, uid, d));
   if (b.action === "analyze") {
     if (d.extraction) return json({ ok: true, group: d.category, topic: d.extraction.topic ?? null, message: "AI đã đọc trước đó" });
     if (((await importerDoc(c)).scanAi ?? "off") === "off") return json({ ok: true, skipped: true, group: null, message: "Không dùng AI khi quét" });
@@ -1165,17 +1237,66 @@ route("POST", "/api/import/step", async (c, _p, uid) => {
   if (row?.number && !d.number) fill.number = row.number.slice(0, 100);
   if (Object.keys(fill).length) await c.store.commit([{ type: "merge", col: COL.privateDocs(uid), id: d.id, data: { ...fill, updatedAt: c.now.toISOString() } }]);
   if (!group) return json({ ok: true, moved: false, group: null, message: "Chưa rõ nhóm — để ở thư mục chính" });
-  const r = await callScript(c, { action: "file", copyId: d.driveFileId, group });
+  // Drive: <thư mục của bạn>/Năm học 2026-2027/<nhóm>/
+  const r = await callScript(c, { action: "file", copyId: d.driveFileId, group, year: `Năm học ${d.schoolYear ?? schoolYearOf(d.receivedDate ?? vnDateOf(new Date(d.createdAt)))}` });
   if (r.ok === false) return json({ ok: false, group, message: String(r.message ?? "Không xếp được thư mục") });
   return json({ ok: true, moved: true, group, message: `Đã xếp vào “${group}”${!d.category && byRow?.group ? " (theo trích yếu trong tin nhắn)" : ""}` });
 });
+
+/**
+ * "Đọc chữ": the owner's Apps Script asks Google Drive to OCR its copy (in the owner's Drive, no
+ * AI), and the NĐ 30 rules pick out số, ngày, nơi ban hành, người ký and deadlines. Empty fields are
+ * filled; deadlines become proposed tasks the owner accepts. Mật documents are not read.
+ */
+async function readDocText(c: Ctx, uid: string, d: PrivateDocument): Promise<{ ok: boolean; skipped?: boolean; message: string; group?: string | null }> {
+  if (d.classification === "confidential") return { ok: true, skipped: true, message: "Tài liệu Mật: không đọc tự động" };
+  if (!d.driveFileId) return { ok: false, message: "Chưa có bản sao trên Drive" };
+  const r = await callScript(c, { action: "ocr", id: d.driveFileId });
+  if (r.ok === false) {
+    const why = String(r.message ?? "");
+    if (/bad request/.test(why)) return { ok: false, message: "Apps Script là bản cũ, chưa có “Đọc chữ”: tạo mã mới (v7), dán thay mã cũ, bật dịch vụ Drive API, chạy setup, rồi Deploy bản mới." };
+    return { ok: false, message: `Không đọc được chữ: ${why.slice(0, 200)}` };
+  }
+  const head = String(r.head ?? "");
+  const tail = String(r.tail ?? "");
+  if (head.trim().length < 20) return { ok: false, message: "Google Drive không nhận ra chữ trong tệp (ảnh mờ hoặc tệp quá lớn)" };
+  const x = readAdminDoc(head, tail);
+  const textRead = { at: c.now.toISOString(), method: "drive_ocr" as const, chars: Number(r.chars) || head.length + tail.length, kind: x.kind, fields: { number: x.number, issuer: x.issuer, signatory: x.signatory, issuedDate: x.issuedDate, subject: x.subject }, deadlines: x.deadlines };
+  const fill: Record<string, unknown> = { textRead, updatedAt: c.now.toISOString() };
+  const got: string[] = [];
+  const set = (k: keyof PrivateDocument, v: unknown, label: string) => {
+    if (v && !d[k]) { fill[k] = v; got.push(label); }
+  };
+  set("number", x.number, "số");
+  set("issuedDate", x.issuedDate, "ngày ban hành");
+  set("issuer", x.issuer, "nơi ban hành");
+  set("signatory", x.signatory, "người ký");
+  set("subject", x.subject ? `${x.kind && !x.subject.startsWith(x.kind) ? `${x.kind} ` : ""}${x.subject}`.slice(0, 500) : null, "trích yếu");
+  if (!d.year && x.issuedDate) fill.year = Number(x.issuedDate.slice(0, 4));
+  // No group yet (no message row): keywords on the document's own title.
+  let group = d.category ?? null;
+  if (!group && x.subject) {
+    const k = classifyTitleByKeywords(`${x.kind ?? ""} ${x.subject}`, await loadTaxonomy(c.store, uid));
+    if (k.group) { group = k.group; fill.category = k.group; if (k.topic) fill.topic = k.topic; got.push("nhóm"); }
+  }
+  const ops: WriteOp[] = [{ type: "merge", col: COL.privateDocs(uid), id: d.id, data: fill }, audit("owner", "doc_text_read", d.id, `${got.join(",")}; ${x.deadlines.length} deadlines`, c.now)];
+  const what = (d.subject ?? x.subject ?? d.fileName).slice(0, 200);
+  for (const dl of x.deadlines) {
+    const id = await docIdFor("task", `${d.id}|${dl.date}|ocr`);
+    ops.push({ type: "set", col: COL.tasks(uid), id, data: { v: SCHEMA_VERSION, id, uid, title: `Hạn theo ${x.kind?.toLowerCase() ?? "công văn"} ${x.number ?? d.number ?? ""}: ${what}`.replace(/\s+/g, " ").slice(0, 300), notes: `Đọc tự động từ văn bản — “${dl.quote}”`.slice(0, 4000), dueDate: dl.date, priority: "high", status: "proposed", snoozedUntil: null, evidenceItemIds: [d.id], origin: "ai_suggested", createdAt: c.now.toISOString(), updatedAt: c.now.toISOString() } });
+  }
+  await c.store.commit(ops);
+  const msg = got.length ? `Đọc chữ: điền ${got.join(", ")}` : "Đọc chữ: không có ô trống nào cần điền";
+  return { ok: true, group, message: `${msg}${x.deadlines.length ? ` · ${x.deadlines.length} hạn (chờ bạn chấp nhận trong Việc cần làm)` : ""}` };
+}
 
 route("POST", "/api/import/finish", async (c, _p, uid) => {
   const b = MessageBody.extend({ titles: z.array(z.string().max(300)).max(5).optional() }).parse(await readJson(c.req));
   const msg = parseMessageOrThrow(c, b.text);
   // The message often stops at the link; the Drive folder is named "VB ĐẾN dd.mm.yyyy".
-  if (!receivedDateFrom(b.text)) msg.receivedDate = receivedDateFrom((b.titles ?? []).join(" ")) ?? msg.receivedDate;
-  const { rows, sheet, toFile } = await writeRegister(c, uid, msg);
+  const explicit = receivedDateFrom(b.text) ?? receivedDateFrom((b.titles ?? []).join(" "));
+  if (explicit) msg.receivedDate = explicit;
+  const { rows, sheet, toFile } = await writeRegister(c, uid, msg, !!explicit);
   await c.store.commit([audit("owner", "import_message", null, `${msg.links.length} links, ${rows.length} rows`, c.now)]);
   return json({ receivedDate: msg.receivedDate, rows, sheet, toFile });
 });
@@ -1249,7 +1370,7 @@ route(
     const doc: PrivateDocument = {
       v: SCHEMA_VERSION, id, uid, driveFileId: b.driveFileId, fileName: b.fileName, mimeType: b.mimeType, sizeBytes: b.sizeBytes, sha256: b.sha256,
       classification: confidential ? "confidential" : "internal", cloudAiAuthorized: !confidential && imp.aiForImported,
-      category: null, topic: null, done: false, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, subject: null, deadline: null,
+      category: null, topic: null, done: false, ...receivedNow(c), textRead: null, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, subject: null, deadline: null,
       notes: b.sharedBy ? `Được chia sẻ bởi ${b.sharedBy}` : null, extraction: null, uploadState: "stored", ocrState: b.mimeType.startsWith("image/") ? "unavailable" : "not_needed", archived: false,
       source: "drive_import", driveUrl: b.driveUrl, sourceFileId: b.sourceFileId, sharedBy: b.sharedBy ?? null, aiRequested: false, createdAt: c.now.toISOString(), updatedAt: c.now.toISOString(),
     };

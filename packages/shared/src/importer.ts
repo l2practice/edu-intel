@@ -65,7 +65,8 @@ const TYPES = {
 };
 
 // Chạy hàm này một lần trong trình soạn thảo để cấp quyền. Google hỏi TẤT CẢ quyền script cần
-// (Drive: đọc và tạo tệp; Sheets: ghi sổ; gọi EduIntel). Hãy tick "Chọn tất cả" rồi Allow.
+// (Drive: đọc và tạo tệp; Sheets: ghi sổ; Docs: đọc chữ; gọi EduIntel). Hãy tick "Chọn tất cả" rồi Allow.
+// "Đọc chữ" (OCR) cần bật dịch vụ Drive API: thanh bên trái → Services (+) → Drive API → Add.
 function setup() {
   try { ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL); } catch (e) { /* bản Apps Script cũ: Google tự hỏi khi chạy */ }
   ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); }); // bỏ lịch quét cũ (nếu có)
@@ -74,7 +75,7 @@ function setup() {
 
 function doGet() { return out_({ ok: true, message: 'EduIntel: trình quét Drive đang chạy.' }); }
 
-const VERSION = 6;
+const VERSION = 7;
 
 // Thiếu quyền nào (người dùng bỏ tick ở màn hình cấp quyền)? Trả về null nếu đủ.
 function missingScopes_() {
@@ -95,9 +96,10 @@ function doPost(e) {
     if (req.action === 'ping') return out_({ ok: true, version: VERSION, folder: DriveApp.getFolderById(DEST_FOLDER_ID).getName(), worker: api_('/api/import/check', { sourceFileIds: [] }) ? 'ok' : '?' });
     if (req.action === 'list') return out_(list_(req.kind === 'folder' ? 'folder' : 'file', String(req.id || '')));
     if (req.action === 'copy') return out_(copy_(String(req.id || '')));
-    if (req.action === 'file') return out_(file_(String(req.copyId || ''), String(req.group || '')));
+    if (req.action === 'file') return out_(file_(String(req.copyId || ''), String(req.group || ''), String(req.year || '')));
+    if (req.action === 'ocr') return out_(ocr_(String(req.id || '')));
     if (req.action === 'resend') return out_(resend_(req.items || []));
-    if (req.action === 'sheet') return out_(sheet_(req.columns || [], req.rows || []));
+    if (req.action === 'sheet') return out_(sheet_(req.columns || [], req.rows || [], String(req.tab || '')));
     if (req.action !== 'scan' || !/^[A-Za-z0-9_-]{10,100}$/.test(String(req.id))) return out_({ ok: false, message: 'bad request' });
     return out_(scan_(req.kind === 'folder' ? 'folder' : 'file', String(req.id)));
   } catch (err) {
@@ -173,11 +175,35 @@ function copy_(id) {
   return { ok: true, name: name, docId: r.id, copyId: r.duplicate ? null : copy.getId(), duplicate: !!r.duplicate, group: r.group || null };
 }
 
-// 4) file: xếp bản sao vào thư mục con theo nhóm.
-function file_(copyId, group) {
+// 4) file: xếp bản sao vào thư mục Năm học → nhóm.
+function file_(copyId, group, year) {
   if (!copyId || !group) return { ok: true, moved: false };
-  DriveApp.getFileById(copyId).moveTo(subfolder_(DriveApp.getFolderById(DEST_FOLDER_ID), group.slice(0, 100)));
+  let parent = DriveApp.getFolderById(DEST_FOLDER_ID);
+  if (/^Năm học \\d{4}-\\d{4}$/.test(year)) parent = subfolder_(parent, year);
+  DriveApp.getFileById(copyId).moveTo(subfolder_(parent, group.slice(0, 100)));
   return { ok: true, moved: true };
+}
+
+// 5) ocr: Google Drive đọc chữ trong bản sao (PDF, ảnh, Word) — chuyển tạm sang Google Docs với OCR
+// tiếng Việt, lấy chữ rồi xoá bản tạm. Không dùng AI; tệp không rời Drive của bạn.
+function ocr_(id) {
+  if (!/^[A-Za-z0-9_-]{10,100}$/.test(id)) return { ok: false, message: 'bad id' };
+  if (typeof Drive === 'undefined') return { ok: false, message: 'Chưa bật dịch vụ Drive API trong Apps Script (Services → + → Drive API → Add), rồi Deploy bản mới.' };
+  const f = DriveApp.getFileById(id);
+  const mime = f.getMimeType();
+  if (!/^(application\\/pdf|image\\/|application\\/vnd\\.openxmlformats-officedocument\\.wordprocessingml)/.test(mime)) return { ok: false, message: 'Loại tệp này không đọc chữ được' };
+  let tmp = null;
+  try {
+    const name = 'EduIntel – đọc chữ (tạm, tự xoá)';
+    if (Drive.Files.create) tmp = Drive.Files.create({ name: name, mimeType: 'application/vnd.google-apps.document', parents: [DEST_FOLDER_ID] }, f.getBlob(), { ocrLanguage: 'vi', fields: 'id' }).id;
+    else tmp = Drive.Files.insert({ title: name, mimeType: 'application/vnd.google-apps.document', parents: [{ id: DEST_FOLDER_ID }] }, f.getBlob(), { ocr: true, ocrLanguage: 'vi' }).id;
+    const text = DocumentApp.openById(tmp).getBody().getText();
+    return { ok: true, chars: text.length, head: text.slice(0, 10000), tail: text.length > 10000 ? text.slice(-3000) : '' };
+  } catch (err) {
+    return { ok: false, message: String(err).slice(0, 300) };
+  } finally {
+    if (tmp) try { DriveApp.getFileById(tmp).setTrashed(true); } catch (e) {}
+  }
 }
 
 function collect_(folder, out, depth) {
@@ -214,7 +240,7 @@ function subfolder_(dest, name) {
 
 // Sổ công văn: một Google Sheet trong thư mục của bạn, mỗi công văn một dòng (không ghi trùng Loại + Số).
 const SHEET_NAME = 'EduIntel – Sổ công văn';
-function sheet_(columns, rows) {
+function sheet_(columns, rows, tab) {
   const dest = DriveApp.getFolderById(DEST_FOLDER_ID);
   const found = dest.getFilesByName(SHEET_NAME);
   let ss;
@@ -227,7 +253,16 @@ function sheet_(columns, rows) {
     sh0.getRange(1, 1, 1, columns.length).setValues([columns]).setFontWeight('bold').setBackground('#e8eefc');
     sh0.setFrozenRows(1);
   }
-  const sh = ss.getSheets()[0];
+  // Mỗi năm học một trang tính ("Sổ 2026-2027"); bản cũ ghi vào trang đầu tiên.
+  let sh = ss.getSheets()[0];
+  if (/^Sổ \\d{4}-\\d{4}$/.test(tab)) {
+    sh = ss.getSheetByName(tab);
+    if (!sh) {
+      sh = ss.insertSheet(tab, 0);
+      sh.getRange(1, 1, 1, columns.length).setValues([columns]).setFontWeight('bold').setBackground('#e8eefc');
+      sh.setFrozenRows(1);
+    }
+  }
   const last = sh.getLastRow();
   const keys = {}; // Loại|Số → số dòng trong Sheet
   const old = last > 1 ? sh.getRange(2, 1, last - 1, columns.length).getValues() : [];

@@ -42,7 +42,7 @@ const move = <T,>(xs: T[], i: number, by: number): T[] => {
 
 /**
  * "Quản lý nhóm": add, rename, reorder and delete groups and their topics/keywords. Deleting a group
- * never deletes documents: they go to "Chưa phân nhóm".
+ * never deletes documents: they go to "VB khác".
  */
 export function TaxonomyEditor({ tax, isDefault, docs, onClose }: { tax: DnuTaxonomy; isDefault: boolean; docs: PrivateDocument[]; onClose: () => void }) {
   const qc = useQueryClient();
@@ -54,7 +54,7 @@ export function TaxonomyEditor({ tax, isDefault, docs, onClose }: { tax: DnuTaxo
     onSuccess: (r) => {
       void qc.invalidateQueries({ queryKey: ["dnu-taxonomy"] });
       void qc.invalidateQueries({ queryKey: ["docs"] });
-      setDone(`Đã lưu.${r.renamed ? ` ${r.renamed} văn bản đổi sang tên nhóm mới.` : ""}${r.ungrouped ? ` ${r.ungrouped} văn bản về “Chưa phân nhóm”.` : ""}`);
+      setDone(`Đã lưu.${r.renamed ? ` ${r.renamed} văn bản đổi sang tên nhóm mới.` : ""}${r.ungrouped ? ` ${r.ungrouped} văn bản về “VB khác”.` : ""}`);
     },
   });
   const countOf = (label: string) => docs.filter((d) => d.category === label).length;
@@ -64,7 +64,7 @@ export function TaxonomyEditor({ tax, isDefault, docs, onClose }: { tax: DnuTaxo
     const g = draft[i]!;
     const old = tax.groups.find((x) => x.id === g.id);
     const n = old ? countOf(old.label) : 0;
-    if (!window.confirm(`Xoá nhóm “${g.short || g.label}”?${n ? ` ${n} văn bản trong nhóm sẽ chuyển về “Chưa phân nhóm” (không xoá văn bản).` : ""} Thay đổi chỉ áp dụng khi bấm Lưu.`)) return;
+    if (!window.confirm(`Xoá nhóm “${g.short || g.label}”?${n ? ` ${n} văn bản trong nhóm sẽ chuyển về “VB khác” (không xoá văn bản).` : ""} Thay đổi chỉ áp dụng khi bấm Lưu.`)) return;
     setDraft((d) => d.filter((_, k) => k !== i));
   };
   const addGroup = () => {
