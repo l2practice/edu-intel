@@ -24,7 +24,7 @@ export async function requireOwner(req: Request, env: Env, keyResolver?: JWTVeri
   if (!env.FIREBASE_PROJECT_ID || !env.OWNER_UID) throw new HttpError(500, "misconfigured", "Thiếu FIREBASE_PROJECT_ID/OWNER_UID");
   const h = req.headers.get("Authorization") ?? "";
   const m = /^Bearer ([A-Za-z0-9._-]+)$/.exec(h);
-  if (!m) throw new HttpError(401, "unauthenticated");
+  if (!m) throw new HttpError(401, "unauthenticated", "Chưa đăng nhập");
   const resolver = keyResolver ?? (jwks ??= createRemoteJWKSet(new URL(JWKS_URL)));
   let sub: string | undefined;
   try {
@@ -37,7 +37,7 @@ export async function requireOwner(req: Request, env: Env, keyResolver?: JWTVeri
     if (typeof payload.auth_time === "number" && payload.auth_time * 1000 > Date.now() + 60_000) throw new Error("auth_time");
     sub = payload.sub;
   } catch {
-    throw new HttpError(401, "invalid_token");
+    throw new HttpError(401, "invalid_token", "Phiên đăng nhập đã hết hạn: tải lại trang (hoặc Đăng xuất rồi đăng nhập lại)");
   }
   if (!sub || sub !== env.OWNER_UID) throw new HttpError(403, "not_owner", "Tài khoản này không có quyền truy cập");
   return { uid: sub };
