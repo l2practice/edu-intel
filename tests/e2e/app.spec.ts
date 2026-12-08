@@ -149,6 +149,37 @@ test("DNU: upload a PDF in DEMO, set a deadline → task, open the in-app viewer
   await expect(page.getByText("Hạn công văn: Nộp đề cương chi tiết học phần")).toBeVisible();
 });
 
+test("DNU: group tab shows a topic tree; owner adds a group and marks a document handled", async ({ page }) => {
+  await enterDemo(page);
+  await page.evaluate(() => { history.pushState({}, "", "/cong-van-dnu"); dispatchEvent(new PopStateEvent("popstate")); });
+  const pdf = Buffer.from("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n");
+  await page.locator("#file-input").setInputFiles({ name: "cv-456.pdf", mimeType: "application/pdf", buffer: pdf });
+  await expect(page.getByText("Đã lưu", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Chi tiết" }).first().click();
+  await page.getByLabel("Trích yếu").fill("Rà soát đề cương chi tiết học phần năm 2026");
+  await page.getByLabel("Nhóm", { exact: true }).selectOption({ label: "Đào tạo và Giảng dạy" });
+  await page.getByRole("button", { name: "Lưu thông tin" }).click();
+  await page.getByRole("tab", { name: /Đào tạo/ }).click();
+  // Tree: the topic comes from the keywords ("đề cương"); branches fold.
+  const branch = page.getByRole("button", { name: /^Rà soát đề cương chi tiết học phần \d+$/ });
+  await expect(branch).toHaveAttribute("aria-expanded", "true");
+  const row = page.getByRole("row").filter({ hasText: "Rà soát đề cương chi tiết học phần năm 2026" });
+  await expect(row).toBeVisible();
+  await row.getByRole("button", { name: "Đánh dấu đã xử lý" }).click();
+  await expect(row.getByRole("button", { name: "Bỏ đánh dấu đã xử lý" })).toBeVisible();
+  await branch.click();
+  await expect(row).toBeHidden();
+  await page.getByRole("button", { name: "Bảng" }).click();
+  await expect(row).toBeVisible();
+  // Manage groups: add one; it becomes a tab.
+  await page.getByRole("button", { name: "Quản lý nhóm" }).click();
+  await page.getByRole("button", { name: "Thêm nhóm" }).click();
+  await page.getByLabel("Tên tab").last().fill("Bộ môn");
+  await page.getByRole("button", { name: "Lưu", exact: true }).click();
+  await expect(page.getByText("Đã lưu.")).toBeVisible();
+  await expect(page.getByRole("tab", { name: /Bộ môn/ })).toBeVisible();
+});
+
 test("dashboard lives under Hệ thống; demo shows many universities", async ({ page }) => {
   await enterDemo(page);
   await page.evaluate(() => { history.pushState({}, "", "/dashboard"); dispatchEvent(new PopStateEvent("popstate")); });

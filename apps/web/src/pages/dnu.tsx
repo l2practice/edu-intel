@@ -1,11 +1,12 @@
-import { diffDays, DNU_GROUP_LABELS, groupWithAttachments, splitDocKind, DNU_GROUPS, driveImporterScript, formatDateOnly, formatVnDateTime, type PrivateDocument, relativeVi, type Source, type SourceState, vnDateOf } from "@eduintel/shared";
+import { diffDays, type DnuTaxonomy, groupWithAttachments, splitDocKind, driveImporterScript, formatDateOnly, formatVnDateTime, type PrivateDocument, relativeVi, type Source, type SourceState, vnDateOf } from "@eduintel/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, Download, Eye, Link2, Lock, Paperclip, Search, Sparkles, Upload } from "lucide-react";
+import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Download, Eye, Link2, Lock, Paperclip, Search, Settings2, Sparkles, Upload } from "lucide-react";
 import { PdfViewer } from "../components/PdfViewer";
 import { useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Badge, Button, Card, EmptyState, ErrorState, type ItemView, PageHeader, Skeleton, StatTile, Tip } from "../components/ui";
 import { ListWithDetail } from "./lists";
+import { OTHER_TOPIC, TaxonomyEditor, topicOf, useTaxonomy } from "./dnuTaxonomy";
 import { appNow } from "../lib/clock";
 import { ApiError, api, apiRaw, del, get, mode, patch, post } from "../lib/api";
 
@@ -21,6 +22,19 @@ async function sha256File(f: File): Promise<string> {
 }
 
 interface UploadState { name: string; progress: number; error: string | null; done: boolean }
+
+/** Per-device view choices (tree or table, hide handled documents). */
+function useLocalFlag(key: string, initial: boolean): [boolean, (v: boolean) => void] {
+  const [v, setV] = useState(() => {
+    try {
+      const x = localStorage.getItem(`eduintel:${key}`);
+      return x === null ? initial : x === "1";
+    } catch {
+      return initial;
+    }
+  });
+  return [v, (n: boolean) => { setV(n); try { localStorage.setItem(`eduintel:${key}`, n ? "1" : "0"); } catch { /* private mode */ } }];
+}
 
 export function DnuDocsPage() {
   const qc = useQueryClient();
@@ -75,17 +89,32 @@ export function DnuDocsPage() {
     void list.reduce((p, f, i) => p.then(() => uploadOne(f, base + i)), Promise.resolve());
   };
 
-  // Sub-tab per DNU group (?nhom=<id>), linkable and kept on reload.
+  // Sub-tab per group of the owner's taxonomy (?nhom=<id>), linkable and kept on reload.
+  const { tax, isDefault } = useTaxonomy();
+  const labels = tax.groups.map((g) => g.label);
+  const [managing, setManaging] = useState(false);
+  const [treeView, setTreeView] = useLocalFlag("dnu-tree", true);
+  const [hideDone, setHideDone] = useLocalFlag("dnu-hide-done", false);
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const tab = sp.get("nhom") ?? "all";
-  const group = tab === "all" || tab === "none" ? tab : (DNU_GROUPS.find((g) => g.id === tab)?.label ?? "all");
+  const groupDef = tax.groups.find((g) => g.id === tab) ?? null;
+  const group = tab === "none" ? "none" : (groupDef?.label ?? "all");
   const setTab = (id: string) => setSp((p) => { const n = new URLSearchParams(p); if (id === "all") n.delete("nhom"); else n.set("nhom", id); return n; }, { replace: true });
   const all = q.data?.docs ?? [];
   const docs = all
-    .filter((d) => group === "all" || (group === "none" ? !DNU_GROUP_LABELS.includes(d.category ?? "") : d.category === group))
-    .filter((d) => !filter || `${d.fileName} ${d.subject ?? ""} ${d.category ?? ""} ${d.extraction?.topic ?? ""} ${d.unit ?? ""} ${d.number ?? ""}`.toLowerCase().includes(filter.toLowerCase()));
+    .filter((d) => group === "all" || (group === "none" ? !labels.includes(d.category ?? "") : d.category === group))
+    .filter((d) => !hideDone || !d.done)
+    .filter((d) => !filter || `${d.fileName} ${d.subject ?? ""} ${d.category ?? ""} ${d.topic ?? ""} ${d.extraction?.topic ?? ""} ${d.unit ?? ""} ${d.number ?? ""}`.toLowerCase().includes(filter.toLowerCase()));
 
   const entries = groupWithAttachments(docs);
   const countIn = (pred: (d: PrivateDocument) => boolean) => groupWithAttachments(all.filter(pred)).length;
+  // Tree (group tab): topics in the owner's order, then "Khác"; empty branches are hidden.
+  const branches = groupDef && treeView
+    ? [...groupDef.topics.map((t) => t.name), OTHER_TOPIC]
+        .map((name) => ({ name, entries: entries.filter((x) => topicOf(x.main, groupDef, tax) === name) }))
+        .filter((b) => b.entries.length)
+    : null;
+  const toggleBranch = (name: string) => setCollapsed((c) => { const n = new Set(c); if (n.has(name)) n.delete(name); else n.add(name); return n; });
 
   return (
     <>
@@ -144,17 +173,31 @@ export function DnuDocsPage() {
             <div className="mb-2 flex flex-wrap items-center gap-2">
               <h2 className="font-semibold text-navy">Tài liệu ({entries.length})</h2>
               <label className="sr-only" htmlFor="doc-filter">Lọc</label>
-              <input id="doc-filter" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Lọc theo tên, đơn vị, số…" className="ml-auto h-10 rounded-lg border border-line bg-card px-3 text-sm" />
+              <label className="ml-auto flex items-center gap-1.5 text-sm"><input type="checkbox" className="h-4 w-4" checked={hideDone} onChange={(e) => setHideDone(e.target.checked)} /> Ẩn đã xử lý</label>
+              {groupDef && (
+                <div role="group" aria-label="Kiểu xem" className="flex overflow-hidden rounded-lg border border-line text-sm">
+                  {([[true, "Cây"], [false, "Bảng"]] as const).map(([v, l]) => (
+                    <button key={l} type="button" aria-pressed={treeView === v} onClick={() => setTreeView(v)} className={`h-10 px-3 ${treeView === v ? "bg-brand text-white" : "bg-card text-muted hover:text-ink"}`}>{l}</button>
+                  ))}
+                </div>
+              )}
+              <input id="doc-filter" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Lọc theo tên, đơn vị, số…" className="h-10 rounded-lg border border-line bg-card px-3 text-sm" />
             </div>
-            <div role="tablist" aria-label="Nhóm công văn" className="mb-3 overflow-x-auto border-b border-line">
+            <div className="mb-3 flex items-end gap-1 border-b border-line">
+            <div role="tablist" aria-label="Nhóm công văn" className="min-w-0 flex-1 overflow-x-auto">
               <div className="flex min-w-max gap-1">
-                {[{ id: "all", label: "Tất cả", n: countIn(() => true) }, ...DNU_GROUPS.map((g) => ({ id: g.id, label: g.short, n: countIn((d) => d.category === g.label) })), { id: "none", label: "Chưa phân nhóm", n: countIn((d) => !DNU_GROUP_LABELS.includes(d.category ?? "")) }].map((t) => (
+                {[{ id: "all", label: "Tất cả", n: countIn(() => true) }, ...tax.groups.map((g) => ({ id: g.id, label: g.short, n: countIn((d) => d.category === g.label) })), { id: "none", label: "Chưa phân nhóm", n: countIn((d) => !labels.includes(d.category ?? "")) }].map((t) => (
                   <button key={t.id} type="button" role="tab" aria-selected={tab === t.id || (t.id === "all" && group === "all")} onClick={() => setTab(t.id)} className={`min-h-11 whitespace-nowrap border-b-[3px] px-3 pt-2 text-sm ${tab === t.id || (t.id === "all" && group === "all") ? "border-brand font-bold text-brand" : "border-transparent text-muted hover:text-ink"}`}>
                     {t.label} <span className="ml-0.5 rounded-full bg-bg px-1.5 text-xs">{t.n}</span>
                   </button>
                 ))}
               </div>
             </div>
+            <Tip text="Thêm, đổi tên, xoá nhóm và chủ đề" align="right">
+              <button type="button" aria-label="Quản lý nhóm" aria-expanded={managing} onClick={() => setManaging((m) => !m)} className={`mb-1 inline-flex h-10 items-center gap-1 rounded-lg px-2 text-sm ${managing ? "bg-bg text-brand" : "text-muted hover:bg-bg hover:text-ink"}`}><Settings2 size={16} aria-hidden /> <span className="hidden sm:inline">Quản lý nhóm</span></button>
+            </Tip>
+            </div>
+            {managing && <TaxonomyEditor tax={tax} isDefault={isDefault} docs={all} onClose={() => setManaging(false)} />}
             {docs.length === 0 ? <EmptyState title="Chưa có tài liệu" icon={<Lock size={24} aria-hidden />}>Tài liệu tải lên chỉ bạn xem được.</EmptyState> : (
               <div className="overflow-x-auto rounded-lg border border-line bg-card">
                 <table className="w-full text-sm">
@@ -168,7 +211,13 @@ export function DnuDocsPage() {
                       <th className="px-3 py-2 text-right font-medium"><span className="sr-only">Mở tệp, chi tiết</span></th>
                     </tr>
                   </thead>
-                  {entries.map((x) => <DocRow key={x.main.id} d={x.main} attachments={x.attachments} showMove={group === "none"} />)}
+                  {branches
+                    ? branches.map((b) => (
+                        <TreeBranch key={b.name} name={b.name} count={b.entries.length} open={!collapsed.has(b.name)} onToggle={() => toggleBranch(b.name)}>
+                          {b.entries.map((x) => <DocRow key={x.main.id} d={x.main} attachments={x.attachments} showMove={false} tax={tax} />)}
+                        </TreeBranch>
+                      ))
+                    : entries.map((x) => <DocRow key={x.main.id} d={x.main} attachments={x.attachments} showMove={group === "none"} tax={tax} />)}
                 </table>
               </div>
             )}
@@ -480,11 +529,31 @@ function DriveIcon() {
   );
 }
 
-function DocRow({ d, attachments, showMove }: { d: PrivateDocument; attachments: PrivateDocument[]; showMove: boolean }) {
+/** One topic of the tree: a header row that folds its documents. */
+function TreeBranch({ name, count, open, onToggle, children }: { name: string; count: number; open: boolean; onToggle: () => void; children: React.ReactNode }) {
+  return (
+    <>
+      <tbody>
+        <tr className="border-b border-line bg-bg/60">
+          <td colSpan={99} className="px-2 py-1">
+            <button type="button" aria-expanded={open} onClick={onToggle} className="flex min-h-9 w-full items-center gap-1 text-left text-sm font-semibold text-navy">
+              {open ? <ChevronDown size={16} aria-hidden /> : <ChevronRight size={16} aria-hidden />} {name} <span className="ml-1 rounded-full bg-card px-1.5 text-xs font-normal text-muted">{count}</span>
+            </button>
+          </td>
+        </tr>
+      </tbody>
+      {open && children}
+    </>
+  );
+}
+
+function DocRow({ d, attachments, showMove, tax }: { d: PrivateDocument; attachments: PrivateDocument[]; showMove: boolean; tax: DnuTaxonomy }) {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState(false);
-  const [form, setForm] = useState({ subject: d.subject ?? "", number: d.number ?? "", issuer: d.issuer ?? "", signatory: d.signatory ?? "", issuedDate: d.issuedDate ?? "", deadline: d.deadline ?? "", category: d.category ?? "", unit: d.unit ?? "", notes: d.notes ?? "" });
+  const [form, setForm] = useState({ subject: d.subject ?? "", number: d.number ?? "", issuer: d.issuer ?? "", signatory: d.signatory ?? "", issuedDate: d.issuedDate ?? "", deadline: d.deadline ?? "", category: d.category ?? "", topic: d.topic ?? d.extraction?.topic ?? "", unit: d.unit ?? "", notes: d.notes ?? "" });
+  const labels = tax.groups.map((g) => g.label);
+  const formTopics = tax.groups.find((g) => g.label === form.category)?.topics ?? [];
   const inv = () => { void qc.invalidateQueries({ queryKey: ["docs"] }); void qc.invalidateQueries({ queryKey: ["tasks"] }); };
   const upd = useMutation({ mutationFn: (b: Partial<PrivateDocument>) => patch(`/api/docs/${d.id}`, b), onSuccess: inv });
   const remove = useMutation({ mutationFn: () => del(`/api/docs/${d.id}?confirm=${d.id}`), onSuccess: inv });
@@ -503,7 +572,7 @@ function DocRow({ d, attachments, showMove }: { d: PrivateDocument; attachments:
   const needsReading = d.source === "drive_import" && !d.extraction && d.sizeBytes > AI_READ_LIMIT_BYTES;
   const received = formatDateOnly(vnDateOf(new Date(d.createdAt)));
   const nn = (v: string) => (v.trim() ? v.trim() : null);
-  const save = () => upd.mutate({ subject: nn(form.subject), number: nn(form.number), issuer: nn(form.issuer), signatory: nn(form.signatory), issuedDate: nn(form.issuedDate), deadline: nn(form.deadline), category: nn(form.category), unit: nn(form.unit), notes: nn(form.notes) });
+  const save = () => upd.mutate({ subject: nn(form.subject), number: nn(form.number), issuer: nn(form.issuer), signatory: nn(form.signatory), issuedDate: nn(form.issuedDate), deadline: nn(form.deadline), category: nn(form.category), topic: formTopics.some((t) => t.name === form.topic) ? form.topic : null, unit: nn(form.unit), notes: nn(form.notes) });
   const applyAi = () => {
     const f = d.extraction?.fields;
     if (!f) return;
@@ -526,13 +595,13 @@ function DocRow({ d, attachments, showMove }: { d: PrivateDocument; attachments:
   const today = vnDateOf(appNow());
   return (
     <tbody className="border-b border-line/60 last:border-0">
-      <tr className="align-top">
+      <tr className={`align-top ${d.done ? "text-muted [&_button]:text-muted" : ""}`}>
         <td className="hidden whitespace-nowrap px-3 py-2 tabular text-muted md:table-cell">{received}</td>
         <td className="hidden whitespace-nowrap px-2 py-2 font-medium md:table-cell"><Tip text={kindNo}><span tabIndex={kind ? 0 : undefined}>{kind && <span className="sr-only">{kind} </span>}{d.number ?? "—"}</span></Tip></td>
         <td className="min-w-0 px-3 py-2 md:px-2">
           <div className="text-xs text-muted md:hidden">{[kindNo, received].filter(Boolean).join(" · ")}</div>
           <button type="button" onClick={() => setOpen((o) => !o)} className="text-left hover:text-brand" aria-expanded={open} title="Xem / sửa chi tiết">
-            {rest || d.fileName}
+            {d.done && <span className="sr-only">Đã xử lý: </span>}{rest || d.fileName}
           </button>
           {attachments.map((a) => (
             <a key={a.id} href={a.driveUrl ?? undefined} target="_blank" rel="noopener noreferrer" className="mt-0.5 flex items-center gap-1 text-xs text-brand hover:underline" title="Mở tệp kèm trên Google Drive">
@@ -545,14 +614,13 @@ function DocRow({ d, attachments, showMove }: { d: PrivateDocument; attachments:
               <AlertCircle size={13} aria-hidden /> Cần tự đọc
             </span>
           )}
-          {d.extraction?.topic && <div className="text-xs text-muted">{d.extraction.topic}</div>}
         </td>
         <td className={`whitespace-nowrap px-2 py-2 tabular ${!d.deadline ? "text-muted" : d.deadline < today ? "font-medium text-bad" : diffDays(today, d.deadline) <= 3 ? "font-medium text-warn" : ""}`}>{d.deadline ? formatDateOnly(d.deadline) : "—"}</td>
         {showMove && (
           <td className="px-2 py-2">
             <select aria-label={`Dời ${d.fileName} sang nhóm`} className="h-9 max-w-[12rem] rounded-lg border border-line bg-bg px-2 text-sm" value="" disabled={move.isPending} onChange={(e) => e.target.value && move.mutate(e.target.value)}>
               <option value="">{move.isPending ? "Đang dời…" : "Dời…"}</option>
-              {DNU_GROUPS.map((g) => <option key={g.id} value={g.label}>{g.short}</option>)}
+              {tax.groups.map((g) => <option key={g.id} value={g.label}>{g.short}</option>)}
             </select>
             {move.isError && <div className="text-xs text-bad">{move.error instanceof ApiError ? move.error.message : "Lỗi"}</div>}
           </td>
@@ -565,6 +633,7 @@ function DocRow({ d, attachments, showMove }: { d: PrivateDocument; attachments:
           ) : (
             <IconBtn label="Tải tệp" onClick={() => void download()} disabled={!d.driveFileId}><Download size={18} aria-hidden /></IconBtn>
           )}
+          <IconBtn label={d.done ? "Bỏ đánh dấu đã xử lý" : "Đánh dấu đã xử lý"} onClick={() => upd.mutate({ done: !d.done })} pressed={d.done} disabled={upd.isPending}><CheckCircle2 size={18} aria-hidden className={d.done ? "text-ok" : ""} /></IconBtn>
           <IconBtn label={open ? "Thu gọn chi tiết" : "Chi tiết"} onClick={() => setOpen((o) => !o)} pressed={open}><Search size={18} aria-hidden /></IconBtn>
         </td>
       </tr>
@@ -580,13 +649,19 @@ function DocRow({ d, attachments, showMove }: { d: PrivateDocument; attachments:
             <label className="grid gap-1 text-xs">Ngày ban hành<input type="date" className={inp} value={form.issuedDate} onChange={(e) => setForm({ ...form, issuedDate: e.target.value })} /></label>
             <label className="grid gap-1 text-xs font-medium">Hạn thực hiện (tạo việc + nhắc)<input type="date" className={inp} value={form.deadline} onChange={(e) => setForm({ ...form, deadline: e.target.value })} /></label>
             <label className="grid gap-1 text-xs">Nhóm
-              <select className={inp} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
+              <select aria-label="Nhóm" className={inp} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value, topic: "" })}>
                 <option value="">Chưa phân nhóm</option>
-                {DNU_GROUPS.map((g) => <option key={g.id} value={g.label}>{g.label}</option>)}
-                {form.category && !DNU_GROUP_LABELS.includes(form.category) && <option value={form.category}>{form.category}</option>}
+                {tax.groups.map((g) => <option key={g.id} value={g.label}>{g.label}</option>)}
+                {form.category && !labels.includes(form.category) && <option value={form.category}>{form.category}</option>}
               </select>
             </label>
-            <label className="grid gap-1 text-xs md:col-span-2">Đơn vị liên quan<input className={inp} value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} /></label>
+            <label className="grid gap-1 text-xs">Chủ đề
+              <select aria-label="Chủ đề" className={inp} value={formTopics.some((t) => t.name === form.topic) ? form.topic : ""} onChange={(e) => setForm({ ...form, topic: e.target.value })} disabled={!formTopics.length}>
+                <option value="">{formTopics.length ? "Tự xếp (theo từ khoá)" : "—"}</option>
+                {formTopics.map((t) => <option key={t.id} value={t.name}>{t.name}</option>)}
+              </select>
+            </label>
+            <label className="grid gap-1 text-xs">Đơn vị liên quan<input className={inp} value={form.unit} onChange={(e) => setForm({ ...form, unit: e.target.value })} /></label>
             <label className="grid gap-1 text-xs md:col-span-3">Ghi chú<textarea rows={2} className="rounded-lg border border-line bg-bg p-2 text-sm" value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></label>
           </div>
           <div className="flex flex-wrap items-center gap-2">

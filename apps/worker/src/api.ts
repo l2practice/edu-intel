@@ -1,5 +1,7 @@
 import {
   type AiSourceDoc,
+  DnuTaxonomy,
+  groupOfTopic,
   AssistantOutput,
   aggregateSync,
   assistantResponseSchema,
@@ -60,6 +62,7 @@ import { isLocalFile, isLocalSession, localDelete, localGet, localPut, localStar
 import { safeFetchPdf } from "./fetcher";
 import { HttpError, json, readJson } from "./http";
 import { emptyState } from "./ingest";
+import { loadTaxonomy, TAXONOMY_DOC } from "./taxonomy";
 import { adapterSupported, loadPrefs, loadSources, processSource, ruleFromPrefs, snapshotInvalidateOp, snapshotOps, sourceSync } from "./scheduler";
 import { memo } from "./memo";
 import { COL, type DocStore, type WriteOp } from "./store/types";
@@ -450,10 +453,20 @@ route("POST", "/api/sources/seed", async (c) => {
   return json({ created, total: SEED_SOURCES.length });
 });
 
+/**
+ * Parse a PATCH body and keep only the fields the client sent. Zod 4 applies .default() even inside
+ * .partial(), so a bare parse would reset every omitted defaulted field (subject, deadline, notes…).
+ */
+async function readPatch<T extends z.ZodType>(req: Request, schema: T): Promise<Partial<z.infer<T>>> {
+  const raw = (await readJson(req)) as Record<string, unknown>;
+  const parsed = schema.parse(raw) as Record<string, unknown>;
+  return Object.fromEntries(Object.entries(parsed).filter(([k]) => raw !== null && typeof raw === "object" && k in raw)) as Partial<z.infer<T>>;
+}
+
 const SourcePatch = Source.pick({ name: true, url: true, cadenceMinutes: true, enabled: true, allowedHosts: true, notes: true, relevanceFilter: true, trustTier: true, region: true, runner: true, listConfig: true }).partial();
 
 route("PATCH", "/api/sources/:id", async (c, p) => {
-  const patch = SourcePatch.parse(await readJson(c.req));
+  const patch = await readPatch(c.req, SourcePatch);
   const cur = await c.store.get<Source>(COL.sources, p.id!);
   if (!cur) throw new HttpError(404, "not_found");
   const next = Source.parse({ ...cur.data, ...patch });
@@ -538,7 +551,7 @@ route("POST", "/api/tasks", async (c, _p, uid) => {
 });
 
 route("PATCH", "/api/tasks/:id", async (c, p, uid) => {
-  const b = TaskInput.partial().extend({ snoozedUntil: z.string().datetime().nullable().optional() }).parse(await readJson(c.req));
+  const b = await readPatch(c.req, TaskInput.partial().extend({ snoozedUntil: z.string().datetime().nullable().optional() }));
   const cur = await c.store.get<Task>(COL.tasks(uid), p.id!);
   if (!cur) throw new HttpError(404, "not_found");
   const next = { ...cur.data, ...b, updatedAt: c.now.toISOString() };
@@ -722,6 +735,54 @@ route("GET", "/api/docs", async (c, _p, uid) => {
   return json({ docs: rows, drive: await drive.driveStatus(c.store, c.env, uid), asOf: c.now.toISOString() });
 });
 
+/** The owner's groups (tabs) → topics (tree branches) → keywords. */
+route("GET", "/api/dnu/taxonomy", async (c, _p, uid) => {
+  const saved = await c.store.get(COL.prefs(uid), TAXONOMY_DOC);
+  return json({ taxonomy: await loadTaxonomy(c.store, uid), isDefault: !saved });
+});
+
+/**
+ * Save the taxonomy. Documents follow by id: a renamed group/topic is renamed on every document; a
+ * deleted group sends its documents to "Chưa phân nhóm" and a deleted topic to the group's "Khác".
+ * Documents are never deleted.
+ */
+route("PUT", "/api/dnu/taxonomy", async (c, _p, uid) => {
+  const b = z.object({ taxonomy: DnuTaxonomy }).parse(await readJson(c.req));
+  const next = b.taxonomy;
+  const prev = await loadTaxonomy(c.store, uid);
+  const groupTo = new Map<string, string | null>();
+  for (const g of prev.groups) {
+    const n = next.groups.find((x) => x.id === g.id);
+    if (!n || n.label !== g.label) groupTo.set(g.label, n?.label ?? null);
+  }
+  const topicTo = new Map<string, string | null>();
+  const nextTopics = next.groups.flatMap((g) => g.topics);
+  for (const t of prev.groups.flatMap((g) => g.topics)) {
+    const n = nextTopics.find((x) => x.id === t.id);
+    if (!n || n.name !== t.name) topicTo.set(t.name, n?.name ?? null);
+  }
+  const docs = await c.store.query<PrivateDocument>(COL.privateDocs(uid), { orderBy: [{ field: "createdAt", dir: "desc" }], limit: 1000 });
+  const ops: WriteOp[] = [];
+  let renamed = 0;
+  let ungrouped = 0;
+  for (const d of docs) {
+    const cat = d.category && groupTo.has(d.category) ? groupTo.get(d.category)! : (d.category ?? null);
+    const curTopic = d.topic ?? d.extraction?.topic ?? null;
+    let topic = curTopic && topicTo.has(curTopic) ? topicTo.get(curTopic)! : curTopic;
+    if (topic && groupOfTopic(next, topic) !== cat) topic = null;
+    const fill: Record<string, unknown> = {};
+    if (cat !== (d.category ?? null)) fill.category = cat;
+    if (topic !== (d.topic ?? null) && (d.topic || topic !== curTopic)) fill.topic = topic;
+    if (!Object.keys(fill).length) continue;
+    if ("category" in fill) cat ? renamed++ : ungrouped++;
+    ops.push({ type: "merge", col: COL.privateDocs(uid), id: d.id, data: { ...fill, updatedAt: c.now.toISOString() } });
+  }
+  ops.push({ type: "set", col: COL.prefs(uid), id: TAXONOMY_DOC, data: next as unknown as Record<string, unknown> });
+  ops.push(audit("owner", "dnu_taxonomy", null, `${next.groups.length} groups; ${renamed} renamed, ${ungrouped} ungrouped`, c.now));
+  await c.store.commit(ops);
+  return json({ taxonomy: next, renamed, ungrouped, updated: ops.length - 2 });
+});
+
 const NewDoc = z.object({
   fileName: z.string().min(1).max(300),
   mimeType: PrivateDocument.shape.mimeType,
@@ -744,7 +805,7 @@ route("POST", "/api/docs", async (c, _p, uid) => {
   const id = `doc_${b.sha256.slice(0, 24)}`;
   const doc: PrivateDocument = {
     v: SCHEMA_VERSION, id, uid, driveFileId: null, fileName: b.fileName, mimeType: b.mimeType, sizeBytes: b.sizeBytes, sha256: b.sha256, classification: b.classification,
-    cloudAiAuthorized: false, category: b.category ?? null, year: b.year ?? null, unit: b.unit ?? null, issuer: null, number: null, signatory: null, issuedDate: null,
+    cloudAiAuthorized: false, category: b.category ?? null, topic: null, done: false, year: b.year ?? null, unit: b.unit ?? null, issuer: null, number: null, signatory: null, issuedDate: null,
     subject: null, deadline: null, notes: null, extraction: null,
     uploadState: "uploading", ocrState: b.mimeType.startsWith("image/") ? "unavailable" : "not_needed", archived: false, source: "upload", driveUrl: null, sourceFileId: null, sharedBy: null, aiRequested: false, createdAt: c.now.toISOString(), updatedAt: c.now.toISOString(),
   };
@@ -781,10 +842,13 @@ route("PUT", "/api/docs/:id/chunk", async (c, p, uid) => {
 });
 
 route("PATCH", "/api/docs/:id", async (c, p, uid) => {
-  const b = PrivateDocument.pick({ classification: true, cloudAiAuthorized: true, category: true, year: true, unit: true, issuer: true, number: true, signatory: true, issuedDate: true, archived: true, fileName: true, subject: true, deadline: true, notes: true }).partial().parse(await readJson(c.req));
+  const DocPatch = PrivateDocument.pick({ classification: true, cloudAiAuthorized: true, category: true, topic: true, done: true, year: true, unit: true, issuer: true, number: true, signatory: true, issuedDate: true, archived: true, fileName: true, subject: true, deadline: true, notes: true }).partial();
+  const b = await readPatch(c.req, DocPatch);
   const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), p.id!);
   if (!cur) throw new HttpError(404, "not_found");
   const next = { ...cur.data, ...b, updatedAt: c.now.toISOString() };
+  // Moving to another group drops a topic that belongs to the old one.
+  if ("category" in b && !("topic" in b) && b.category !== cur.data.category) next.topic = null;
   // Confidential files can never carry a cloud-AI authorisation.
   if (next.classification === "confidential") next.cloudAiAuthorized = false;
   const ops: WriteOp[] = [{ type: "set", col: COL.privateDocs(uid), id: p.id!, data: next as unknown as Record<string, unknown> }, audit("owner", "doc_update", p.id!, Object.keys(b).join(","), c.now)];
@@ -832,6 +896,7 @@ async function runDocExtraction(c: Ctx, uid: string, d: PrivateDocument, content
     if (!d.issuedDate && x.fields.issuedDate) fill.issuedDate = x.fields.issuedDate;
     if (!d.subject && x.fields.subject) fill.subject = x.fields.subject;
     if (!d.category && (x.group || x.kind)) fill.category = x.group ?? x.kind;
+    if (!d.topic && x.topic) fill.topic = x.topic;
     if (!d.year && x.fields.issuedDate) fill.year = Number(x.fields.issuedDate.slice(0, 4));
   }
   const ops: WriteOp[] = [{ type: "merge", col: COL.privateDocs(uid), id: d.id, data: fill }, audit("owner", "doc_ai_extract", d.id, `${x.deadlines.length} deadlines`, c.now)];
@@ -986,6 +1051,7 @@ async function writeRegister(c: Ctx, uid: string, msg: ReturnType<typeof parseZa
   const matched = msg.rows.map((r) => docs.find((d) => matchesRow(r, d)) ?? null);
   const imp = await importerDoc(c);
   const prefs = await loadPrefs(c.store, uid);
+  const tax = await loadTaxonomy(c.store, uid);
   const aiTitlesAllowed = (imp.scanAi ?? "off") !== "off" && imp.aiForImported && prefs.allowCloudAiForInternal && !!prefs.aiPrivacyAcknowledgedAt;
   const needAi = msg.rows.map((r, i) => (!matched[i]?.category && !CONFIDENTIAL_NAME_RE.test(r.subject.toUpperCase()) ? i : -1)).filter((i) => i >= 0);
   const aiTitles = aiTitlesAllowed && needAi.length ? await classifyTitles(c.store, c.env, needAi.map((i) => `${msg.rows[i]!.kind ?? ""} ${msg.rows[i]!.subject}`), { now: c.now, fetchImpl: c.fetchImpl }).catch(() => null) : null;
@@ -994,9 +1060,9 @@ async function writeRegister(c: Ctx, uid: string, msg: ReturnType<typeof parseZa
   const rows = msg.rows.map((r, i) => {
     const d = matched[i];
     const byAi = aiTitles?.[needAi.indexOf(i)] ?? null;
-    const byKw = classifyTitleByKeywords(`${r.kind ?? ""} ${r.subject}`);
+    const byKw = classifyTitleByKeywords(`${r.kind ?? ""} ${r.subject}`, tax);
     const group = d?.category ?? byAi?.group ?? byKw.group;
-    const topic = d?.extraction?.topic ?? byAi?.topic ?? byKw.topic;
+    const topic = d?.topic ?? d?.extraction?.topic ?? byAi?.topic ?? byKw.topic;
     const deadline = d?.extraction?.deadlines.map((x) => x.date).sort()[0] ?? d?.deadline ?? null;
     return { stt: r.stt, kind: r.kind, number: r.number, subject: r.subject, group, topic, deadline, fileUrl: d?.driveUrl ?? null, docId: d?.id ?? null, classifiedBy: d?.category ? "file" : byAi?.group ? "ai_title" : byKw.group ? "keywords" : null };
   });
@@ -1010,6 +1076,7 @@ async function writeRegister(c: Ctx, uid: string, msg: ReturnType<typeof parseZa
     for (const d of docs.filter((x) => matchesRow(r, x))) {
       const fill: Record<string, unknown> = {};
       if (!d.category && row.group) fill.category = row.group;
+      if (!d.topic && row.topic && (d.category ?? row.group) === row.group) fill.topic = row.topic;
       if (!d.subject) fill.subject = `${r.kind ? `${r.kind} ` : ""}${r.subject}`.slice(0, 500);
       if (!d.number && r.number) fill.number = r.number.slice(0, 100);
       if (!Object.keys(fill).length) continue;
@@ -1085,11 +1152,15 @@ route("POST", "/api/import/step", async (c, _p, uid) => {
   }
   // file: the AI's group, else the matching message row's subject, else the file name (keywords).
   const row = b.text ? parseZaloMessage(b.text, vnDateOf(c.now)).rows.find((r) => matchesRow(r, d)) : undefined;
-  const byRow = row ? classifyTitleByKeywords(`${row.kind ?? ""} ${row.subject}`) : null;
-  const group = d.category ?? byRow?.group ?? classifyTitleByKeywords(d.fileName).group;
+  const tax = await loadTaxonomy(c.store, uid);
+  const byRow = row ? classifyTitleByKeywords(`${row.kind ?? ""} ${row.subject}`, tax) : null;
+  const byName = classifyTitleByKeywords(d.fileName, tax);
+  const guess = byRow?.group ? byRow : byName;
+  const group = d.category ?? guess.group;
   // A file the AI did not read still gets the number and subject the Khoa wrote in the message.
   const fill: Record<string, unknown> = {};
   if (!d.category && group) fill.category = group;
+  if (!d.topic && guess.topic && guess.group === group) fill.topic = guess.topic;
   if (row && !d.subject) fill.subject = row.subject.slice(0, 500);
   if (row?.number && !d.number) fill.number = row.number.slice(0, 100);
   if (Object.keys(fill).length) await c.store.commit([{ type: "merge", col: COL.privateDocs(uid), id: d.id, data: { ...fill, updatedAt: c.now.toISOString() } }]);
@@ -1178,7 +1249,7 @@ route(
     const doc: PrivateDocument = {
       v: SCHEMA_VERSION, id, uid, driveFileId: b.driveFileId, fileName: b.fileName, mimeType: b.mimeType, sizeBytes: b.sizeBytes, sha256: b.sha256,
       classification: confidential ? "confidential" : "internal", cloudAiAuthorized: !confidential && imp.aiForImported,
-      category: null, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, subject: null, deadline: null,
+      category: null, topic: null, done: false, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, subject: null, deadline: null,
       notes: b.sharedBy ? `Được chia sẻ bởi ${b.sharedBy}` : null, extraction: null, uploadState: "stored", ocrState: b.mimeType.startsWith("image/") ? "unavailable" : "not_needed", archived: false,
       source: "drive_import", driveUrl: b.driveUrl, sourceFileId: b.sourceFileId, sharedBy: b.sharedBy ?? null, aiRequested: false, createdAt: c.now.toISOString(), updatedAt: c.now.toISOString(),
     };
