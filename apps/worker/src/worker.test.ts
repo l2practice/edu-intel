@@ -335,7 +335,7 @@ describe("Google Drive OAuth", () => {
     const store = new MemoryStore();
     const bad = call(store, e, "POST", "/api/docs", { fileName: "x.pdf", mimeType: "application/pdf", sizeBytes: 10, sha256: "a".repeat(64), headB64: btoa("MZ\x90\x00"), classification: "internal" });
     await expect(bad).rejects.toMatchObject({ code: "invalid_upload" });
-    const doc: PrivateDocument = { v: 1, id: "doc1", uid: "owner-1", driveFileId: "f1", fileName: "a.pdf", mimeType: "application/pdf", sizeBytes: 10, sha256: "b".repeat(64), classification: "internal", cloudAiAuthorized: true, category: null, topic: null, done: false, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, subject: null, deadline: null, notes: null, extraction: null, uploadState: "stored", ocrState: "not_needed", archived: false, source: "upload", driveUrl: null, sourceFileId: null, sharedBy: null, aiRequested: false, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() };
+    const doc: PrivateDocument = { v: 1, id: "doc1", uid: "owner-1", driveFileId: "f1", fileName: "a.pdf", mimeType: "application/pdf", sizeBytes: 10, sha256: "b".repeat(64), classification: "internal", cloudAiAuthorized: true, category: null, topic: null, done: false, receivedDate: null, schoolYear: null, textRead: null, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, subject: null, deadline: null, notes: null, extraction: null, uploadState: "stored", ocrState: "not_needed", archived: false, source: "upload", driveUrl: null, sourceFileId: null, sharedBy: null, aiRequested: false, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() };
     await store.commit([{ type: "set", col: COL.privateDocs("owner-1"), id: "doc1", data: doc as never }]);
     const r = await (await call(store, e, "PATCH", "/api/docs/doc1", { classification: "confidential" })).json() as PrivateDocument;
     expect(r.cloudAiAuthorized).toBe(false);
@@ -861,6 +861,43 @@ describe("Drive importer (owner's Apps Script)", () => {
     expect(calls.length).toBe(0);
   });
 
+  it("read (OCR, no AI) fills số, ngày, nơi ban hành, người ký; year folder and Sổ tab follow the năm học", async () => {
+    const store = new MemoryStore();
+    await setup(store);
+    const SCRIPT = "https://script.google.com/macros/s/AKfycbxOCROCROCROCROCROCROCR12345/exec";
+    await call(store, e, "PUT", "/api/import/settings", { scriptUrl: SCRIPT });
+    expect(((await (await call(store, e, "GET", "/api/import/settings")).json()) as { ocrScan: boolean }).ocrScan).toBe(true);
+    const seen: Record<string, unknown>[] = [];
+    const { f, calls } = gemini();
+    const head = "UBND TỈNH ĐỒNG NAI CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM\nTRƯỜNG ĐẠI HỌC ĐỒNG NAI Độc lập - Tự do - Hạnh phúc\nSố: 2242 /TB-ĐHĐN Đồng Nai, ngày 25 tháng 11 năm 2026\nTHÔNG BÁO\nVề việc thay đổi lịch học của các lớp hình thức đào tạo thường xuyên\nCác khoa gửi danh sách trước ngày 10/12/2026.";
+    const both = mockFetch({
+      [SCRIPT]: async (req) => {
+        const b = (await req.json()) as Record<string, unknown>;
+        seen.push(b);
+        if (b.action === "ocr") return new Response(JSON.stringify({ ok: true, chars: 900, head, tail: "KT. HIỆU TRƯỞNG\nPHÓ HIỆU TRƯỞNG\n\nTS. Nguyễn Văn Bình" }));
+        return new Response(JSON.stringify({ ok: true, moved: true, sheetUrl: "https://docs.google.com/spreadsheets/d/S/edit", added: 1 }));
+      },
+    });
+    const imp = (await (await call(store, e, "POST", "/api/import/file", file({ fileName: "2242.pdf", contentB64: null, sha256: "9".repeat(64) }), f, bearer())).json()) as { id: string };
+    const r = (await (await call(store, e, "POST", "/api/import/step", { action: "read", docId: imp.id }, both.f)).json()) as { ok: boolean; message: string; group: string };
+    expect(r).toMatchObject({ ok: true, group: "Đào tạo và Giảng dạy" });
+    expect(r.message).toMatch(/số, ngày ban hành, nơi ban hành, người ký, trích yếu, nhóm/);
+    expect(calls.length).toBe(0);
+    const d = (await store.get<PrivateDocument>(COL.privateDocs("owner-1"), imp.id))!.data;
+    expect(d).toMatchObject({ number: "2242/TB-ĐHĐN", issuedDate: "2026-11-25", issuer: "UBND TỈNH ĐỒNG NAI – TRƯỜNG ĐẠI HỌC ĐỒNG NAI", signatory: "TS. Nguyễn Văn Bình (Phó hiệu trưởng)", category: "Đào tạo và Giảng dạy", schoolYear: "2026-2027" });
+    const tasks = Object.values(store.dump()[COL.tasks("owner-1")]!) as { status: string; dueDate: string }[];
+    expect(tasks).toEqual([expect.objectContaining({ status: "proposed", dueDate: "2026-12-10" })]);
+    await call(store, e, "POST", "/api/import/step", { action: "file", docId: imp.id }, both.f);
+    expect(seen.at(-1)).toMatchObject({ action: "file", group: "Đào tạo và Giảng dạy", year: "Năm học 2026-2027" });
+    // The message's "VB ĐẾN" date becomes the received date; the Sổ row goes to that year's tab.
+    await call(store, e, "POST", "/api/import/finish", { text: "1. Thông báo số 2242 V/v thay đổi lịch học\nlink https://drive.google.com/drive/folders/1usGfnqSMC8tY4USUb0Pia1tvElu1ekjm\nVB ĐẾN 26.11.2026" }, both.f);
+    expect(seen.at(-1)).toMatchObject({ action: "sheet", tab: "Sổ 2026-2027" });
+    expect((await store.get<PrivateDocument>(COL.privateDocs("owner-1"), imp.id))!.data.receivedDate).toBe("2026-11-26");
+    // Mật documents are not read; an old script says so.
+    await call(store, e, "PATCH", `/api/docs/${imp.id}`, { classification: "confidential" });
+    expect(((await (await call(store, e, "POST", "/api/import/step", { action: "read", docId: imp.id }, both.f)).json()) as { skipped: boolean }).skipped).toBe(true);
+  });
+
   it("finish: documents imported earlier (and their 'kèm' files) take group, number and subject from the message", async () => {
     const store = new MemoryStore();
     await setup(store);
@@ -990,5 +1027,32 @@ describe("DNU taxonomy: owner-edited groups never delete documents", () => {
     expect(after.taxonomy.groups.map((g) => g.short)).toContain("Giảng dạy");
     // Duplicate names are refused (mapped to 400 invalid_request by errorResponse).
     await expect(call(store, e, "PUT", "/api/dnu/taxonomy", { taxonomy: { groups: [groups[0], { ...groups[0], id: "copy" }] } })).rejects.toMatchObject({ name: "ZodError" });
+  });
+});
+
+describe("năm học: the list loads a whole school year, never a fixed count", () => {
+  it("backfills old documents, then returns one year in full and every year with ?year=all", async () => {
+    const store = new MemoryStore();
+    const e = env();
+    const base = { v: 1, uid: "owner-1", driveFileId: "f", fileName: "a.pdf", mimeType: "application/pdf", sizeBytes: 10, sha256: "b".repeat(64), classification: "internal", cloudAiAuthorized: false, category: null, topic: null, done: false, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, subject: null, deadline: null, notes: null, extraction: null, uploadState: "stored", ocrState: "not_needed", archived: false, source: "upload", driveUrl: null, sourceFileId: null, sharedBy: null, aiRequested: false, updatedAt: NOW.toISOString() };
+    const ops = Array.from({ length: 620 }, (_, i) => {
+      const id = `doc_${String(i).padStart(8, "0")}`;
+      // 600 in 2026-2027 (Sep–Nov 2026), 20 from the year before (Mar 2026) saved before năm học existed.
+      const created = i < 600 ? new Date(Date.UTC(2026, 8 + (i % 3), 1 + (i % 28), 3)).toISOString() : new Date(Date.UTC(2026, 2, 1 + (i % 20), 3)).toISOString();
+      return { type: "set" as const, col: COL.privateDocs("owner-1"), id, data: { ...base, id, createdAt: created } };
+    });
+    await store.commit(ops);
+    const cur = (await (await call(store, e, "GET", "/api/docs")).json()) as { year: string; docs: PrivateDocument[] };
+    expect(cur.year).toBe("2026-2027");
+    expect(cur.docs.length).toBe(600);
+    expect(cur.docs[0]!.receivedDate! >= cur.docs.at(-1)!.receivedDate!).toBe(true);
+    const prev = (await (await call(store, e, "GET", "/api/docs?year=2025-2026")).json()) as { docs: PrivateDocument[] };
+    expect(prev.docs.length).toBe(20);
+    expect(prev.docs[0]!.schoolYear).toBe("2025-2026");
+    const all = (await (await call(store, e, "GET", "/api/docs?year=all")).json()) as { docs: PrivateDocument[] };
+    expect(all.docs.length).toBe(620);
+    // Changing the received date moves a document to another year.
+    await call(store, e, "PATCH", `/api/docs/doc_00000000`, { receivedDate: "2027-08-02" });
+    expect((await store.get<PrivateDocument>(COL.privateDocs("owner-1"), "doc_00000000"))!.data.schoolYear).toBe("2027-2028");
   });
 });

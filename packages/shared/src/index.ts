@@ -20,3 +20,5 @@ export * from "./relay";
 export * from "./importer";
 export * from "./dnuGroups";
 export * from "./zaloMessage";
+export * from "./schoolYear";
+export * from "./adminDoc";

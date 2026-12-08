@@ -350,6 +350,21 @@ export const PrivateDocument = z.object({
   topic: z.string().max(120).nullable().default(null),
   /** Owner ticked "Đã xử lý". */
   done: z.boolean().default(false),
+  /** Ngày nhận (from "VB ĐẾN dd.mm.yyyy", else the day it was added) and its năm học ("2026-2027"). */
+  receivedDate: nDate.default(null),
+  schoolYear: z.string().regex(/^\d{4}-\d{4}$/).nullable().default(null),
+  /** Fields read from the file's text by Google Drive OCR + the NĐ 30 rules (no AI); suggestions. */
+  textRead: z
+    .object({
+      at: instant,
+      method: z.literal("drive_ocr"),
+      chars: z.number().int(),
+      kind: z.string().nullable(),
+      fields: z.object({ number: z.string().nullable(), issuer: z.string().nullable(), signatory: z.string().nullable(), issuedDate: nDate, subject: z.string().nullable() }),
+      deadlines: z.array(z.object({ date: dateOnly, quote: z.string() })),
+    })
+    .nullable()
+    .default(null),
   year: z.number().int().min(1990).max(2100).nullable(),
   unit: z.string().max(200).nullable(),
   issuer: z.string().max(200).nullable(),

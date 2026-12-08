@@ -1,8 +1,8 @@
-import { diffDays, type DnuTaxonomy, groupWithAttachments, splitDocKind, driveImporterScript, formatDateOnly, formatVnDateTime, type PrivateDocument, relativeVi, type Source, type SourceState, vnDateOf } from "@eduintel/shared";
+import { diffDays, type DnuTaxonomy, schoolYearLabel, schoolYearOf, schoolYearsUntil, groupWithAttachments, splitDocKind, driveImporterScript, formatDateOnly, formatVnDateTime, type PrivateDocument, relativeVi, type Source, type SourceState, vnDateOf } from "@eduintel/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, CheckCircle2, ChevronDown, ChevronRight, Download, Eye, Link2, Lock, Paperclip, Search, Settings2, Sparkles, Upload } from "lucide-react";
+import { AlertCircle, CheckCircle2, FileText, ChevronDown, ChevronRight, Download, Eye, Link2, Lock, Paperclip, Search, Settings2, Sparkles, Upload } from "lucide-react";
 import { PdfViewer } from "../components/PdfViewer";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { Badge, Button, Card, EmptyState, ErrorState, type ItemView, PageHeader, Skeleton, StatTile, Tip } from "../components/ui";
 import { ListWithDetail } from "./lists";
@@ -39,7 +39,12 @@ function useLocalFlag(key: string, initial: boolean): [boolean, (v: boolean) => 
 export function DnuDocsPage() {
   const qc = useQueryClient();
   const [sp, setSp] = useSearchParams();
-  const q = useQuery({ queryKey: ["docs"], queryFn: () => get<{ docs: PrivateDocument[]; drive: DriveStatus; asOf: string }>("/api/docs") });
+  // Năm học (?nam=2026-2027 | all), default the current one; each year is loaded in full.
+  const today = vnDateOf(appNow());
+  const year = sp.get("nam") ?? schoolYearOf(today);
+  const setYear = (y: string) => setSp((p) => { const n = new URLSearchParams(p); if (y === schoolYearOf(today)) n.delete("nam"); else n.set("nam", y); return n; }, { replace: true });
+  const q = useQuery({ queryKey: ["docs", year], queryFn: () => get<{ docs: PrivateDocument[]; year: string; truncated: boolean; drive: DriveStatus; asOf: string }>(`/api/docs?year=${encodeURIComponent(year)}`) });
+  const [reading, setReading] = useState<string | null>(null);
   const connect = useMutation({ mutationFn: () => post<{ url: string }>("/api/drive/connect"), onSuccess: (r) => { window.location.href = r.url; } });
   const [classification, setClassification] = useState<keyof typeof CLASS_LABEL>("internal");
   const [uploads, setUploads] = useState<UploadState[]>([]);
@@ -114,6 +119,21 @@ export function DnuDocsPage() {
         .map((name) => ({ name, entries: entries.filter((x) => topicOf(x.main, groupDef, tax) === name) }))
         .filter((b) => b.entries.length)
     : null;
+  // Imported/uploaded copies on Drive still missing the formal fields: read their text (OCR, no AI).
+  const toRead = mode === "demo" ? [] : all.filter((d) => !d.textRead && d.driveFileId && d.classification !== "confidential" && d.uploadState === "stored" && (!d.issuer || !d.issuedDate || !d.signatory || !d.number));
+  const readAll = async () => {
+    let ok = 0;
+    for (const [i, d] of toRead.entries()) {
+      setReading(`Đang đọc ${i + 1}/${toRead.length}…`);
+      const r = await post<{ ok: boolean; message: string }>("/api/import/step", { action: "read", docId: d.id }).catch((e: unknown) => ({ ok: false, message: e instanceof ApiError ? e.message : "Lỗi mạng" }));
+      if (r.ok) ok++;
+      else if (/bản cũ|Drive API|Chưa cài/.test(r.message)) { window.alert(r.message); break; }
+    }
+    setReading(null);
+    void qc.invalidateQueries({ queryKey: ["docs"] });
+    void qc.invalidateQueries({ queryKey: ["tasks"] });
+    if (ok < toRead.length) window.alert(`Đọc được ${ok}/${toRead.length} văn bản. Văn bản không đọc được (ảnh mờ, tệp quá lớn) vẫn mở được trên Drive.`);
+  };
   const toggleBranch = (name: string) => setCollapsed((c) => { const n = new Set(c); if (n.has(name)) n.delete(name); else n.add(name); return n; });
 
   return (
@@ -173,6 +193,16 @@ export function DnuDocsPage() {
             <div className="mb-2 flex flex-wrap items-center gap-2">
               <h2 className="font-semibold text-navy">Tài liệu ({entries.length})</h2>
               <label className="sr-only" htmlFor="doc-filter">Lọc</label>
+              <label className="sr-only" htmlFor="doc-year">Năm học</label>
+              <select id="doc-year" value={year} onChange={(e) => setYear(e.target.value)} className="h-10 rounded-lg border border-line bg-card px-2 text-sm">
+                {schoolYearsUntil(today, 2025).map((y) => <option key={y} value={y}>{schoolYearLabel(y)}</option>)}
+                <option value="all">Tất cả các năm</option>
+              </select>
+              {toRead.length > 0 && (
+                <Tip text="Google Drive đọc chữ trong tệp (OCR, không dùng AI) để điền số, ngày, nơi ban hành, người ký còn trống">
+                  <Button variant="ghost" onClick={() => void readAll()} disabled={!!reading}><FileText size={16} aria-hidden /> {reading ?? `Đọc chữ ${toRead.length} văn bản còn thiếu`}</Button>
+                </Tip>
+              )}
               <label className="ml-auto flex items-center gap-1.5 text-sm"><input type="checkbox" className="h-4 w-4" checked={hideDone} onChange={(e) => setHideDone(e.target.checked)} /> Ẩn đã xử lý</label>
               {groupDef && (
                 <div role="group" aria-label="Kiểu xem" className="flex overflow-hidden rounded-lg border border-line text-sm">
@@ -186,7 +216,7 @@ export function DnuDocsPage() {
             <div className="mb-3 flex items-end gap-1 border-b border-line">
             <div role="tablist" aria-label="Nhóm công văn" className="min-w-0 flex-1 overflow-x-auto">
               <div className="flex min-w-max gap-1">
-                {[{ id: "all", label: "Tất cả", n: countIn(() => true) }, ...tax.groups.map((g) => ({ id: g.id, label: g.short, n: countIn((d) => d.category === g.label) })), { id: "none", label: "Chưa phân nhóm", n: countIn((d) => !labels.includes(d.category ?? "")) }].map((t) => (
+                {[{ id: "all", label: "Tất cả", n: countIn(() => true) }, ...tax.groups.map((g) => ({ id: g.id, label: g.short, n: countIn((d) => d.category === g.label) })), { id: "none", label: "VB khác", n: countIn((d) => !labels.includes(d.category ?? "")) }].map((t) => (
                   <button key={t.id} type="button" role="tab" aria-selected={tab === t.id || (t.id === "all" && group === "all")} onClick={() => setTab(t.id)} className={`min-h-11 whitespace-nowrap border-b-[3px] px-3 pt-2 text-sm ${tab === t.id || (t.id === "all" && group === "all") ? "border-brand font-bold text-brand" : "border-transparent text-muted hover:text-ink"}`}>
                     {t.label} <span className="ml-0.5 rounded-full bg-bg px-1.5 text-xs">{t.n}</span>
                   </button>
@@ -198,7 +228,8 @@ export function DnuDocsPage() {
             </Tip>
             </div>
             {managing && <TaxonomyEditor tax={tax} isDefault={isDefault} docs={all} onClose={() => setManaging(false)} />}
-            {docs.length === 0 ? <EmptyState title="Chưa có tài liệu" icon={<Lock size={24} aria-hidden />}>Tài liệu tải lên chỉ bạn xem được.</EmptyState> : (
+            {q.data?.truncated && <p className="mb-2 text-xs text-warn">Đang hiện 2000 văn bản mới nhất; chọn một năm học để xem đủ.</p>}
+            {docs.length === 0 ? <EmptyState title={year === "all" ? "Chưa có tài liệu" : `Chưa có tài liệu trong ${schoolYearLabel(year).toLowerCase()}`} icon={<Lock size={24} aria-hidden />}>Tài liệu tải lên chỉ bạn xem được. Văn bản các năm trước: chọn năm học ở trên.</EmptyState> : (
               <div className="overflow-x-auto rounded-lg border border-line bg-card">
                 <table className="w-full text-sm">
                   <thead>
@@ -228,7 +259,7 @@ export function DnuDocsPage() {
   );
 }
 
-interface ImporterSettings { configured: boolean; scriptUrl: string | null; sheetUrl: string | null; destFolderId: string | null; aiForImported: boolean; scanAi: "off" | "small"; lastSeenAt: string | null; imported: number; apiBase: string; canStore: boolean }
+interface ImporterSettings { configured: boolean; scriptUrl: string | null; sheetUrl: string | null; destFolderId: string | null; aiForImported: boolean; scanAi: "off" | "small"; ocrScan: boolean; lastSeenAt: string | null; imported: number; apiBase: string; canStore: boolean }
 interface FinishResult {
   receivedDate: string | null;
   rows: { stt: number; kind: string | null; number: string | null; subject: string; group: string | null; topic: string | null; deadline: string | null; fileUrl: string | null; classifiedBy: string | null }[];
@@ -241,13 +272,13 @@ type FileState = "wait" | "run" | "ok" | "warn" | "skip" | "err";
 interface FileRow { id: string; name: string; state: FileState; note: string; group: string | null }
 interface ScanRun { running: boolean; pct: number; current: string; links: PlanResult["links"]; files: FileRow[]; known: number; result: FinishResult | null; error: string | null }
 
-const STEP_LABEL = { copy: "Chép tệp vào thư mục của bạn", analyze: "AI đọc & phân loại", file: "Xếp vào thư mục nhóm" } as const;
+const STEP_LABEL = { copy: "Chép tệp vào thư mục của bạn", read: "Đọc chữ (Google Drive OCR)", analyze: "AI đọc & phân loại", file: "Xếp vào thư mục nhóm" } as const;
 
 /**
  * Runs "Quét & ghi sổ" as short requests (plan → per file: copy, AI, file → register), so the page
  * shows what is happening and how far along it is, and one slow file cannot time out the whole run.
  */
-function useScanRun(onChange: () => void, useAi: boolean) {
+function useScanRun(onChange: () => void, useAi: boolean, useOcr: boolean) {
   const [run, setRun] = useState<ScanRun | null>(null);
   const start = async (text: string) => {
     let st: ScanRun = { running: true, pct: 0, current: "Đọc tin nhắn và liệt kê tệp trong link…", links: [], files: [], known: 0, result: null, error: null };
@@ -257,7 +288,7 @@ function useScanRun(onChange: () => void, useAi: boolean) {
     try {
       const plan = await post<PlanResult>("/api/import/plan", { text });
       const fresh = plan.files.filter((f) => !f.known);
-      const per = useAi ? 3 : 2; // copy (+ AI) + file
+      const per = 2 + (useAi ? 1 : 0) + (useOcr ? 1 : 0); // copy (+ OCR) (+ AI) + file
       const total = 2 + fresh.length * per; // plan + steps per new file + register
       let done = 1;
       const tick = (n = 1) => { done += n; set({ pct: Math.round((done / total) * 100) }); };
@@ -272,6 +303,13 @@ function useScanRun(onChange: () => void, useAi: boolean) {
           if (!c.ok || !c.docId) { setFile(i, { state: "err", note: c.message }); tick(per - 1); continue; }
           if (c.duplicate) { setFile(i, { state: "skip", note: c.message }); tick(per - 1); continue; }
           const docId = c.docId;
+          let ocr: StepResult | null = null;
+          if (useOcr) {
+            setFile(i, { note: "Đang đọc chữ…" });
+            set({ current: label("read") });
+            ocr = await post<StepResult>("/api/import/step", { action: "read", docId }).catch((e: unknown) => ({ ok: false, message: e instanceof ApiError ? e.message : "Lỗi mạng" }));
+            tick();
+          }
           let ai: StepResult | null = null;
           if (useAi) {
             setFile(i, { note: "Đang cho AI đọc…" });
@@ -284,8 +322,8 @@ function useScanRun(onChange: () => void, useAi: boolean) {
           const m = await post<StepResult>("/api/import/step", { action: "file", docId, text });
           tick();
           // The file is in Drive either way; AI trouble or an unknown group is a warning, not a failure.
-          const state: FileState = !m.ok ? "err" : (ai && !ai.ok) || !m.group ? "warn" : "ok";
-          setFile(i, { state, group: m.group ?? null, note: [ai?.message, m.message].filter(Boolean).join(" · ") });
+          const state: FileState = !m.ok ? "err" : (ai && !ai.ok) || (ocr && !ocr.ok) || !m.group ? "warn" : "ok";
+          setFile(i, { state, group: m.group ?? null, note: [ocr?.message, ai?.message, m.message].filter(Boolean).join(" · ") });
         } catch (e) {
           // One file failing must not stop the others.
           setFile(i, { state: "err", note: e instanceof ApiError ? e.message : "Lỗi mạng" });
@@ -324,11 +362,11 @@ function ImporterCard() {
   const [copied, setCopied] = useState(false);
   const [showSetup, setShowSetup] = useState(false);
   const save = useMutation({
-    mutationFn: (b: { secret?: string; destFolder?: string; scriptUrl?: string | null; aiForImported?: boolean; scanAi?: "off" | "small" }) => api<{ ok: boolean; destFolderId: string }>("PUT", "/api/import/settings", b),
+    mutationFn: (b: { secret?: string; destFolder?: string; scriptUrl?: string | null; aiForImported?: boolean; scanAi?: "off" | "small"; ocrScan?: boolean }) => api<{ ok: boolean; destFolderId: string }>("PUT", "/api/import/settings", b),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["importer"] }),
   });
   const ping = useMutation({ mutationFn: () => post<{ ok: boolean; version?: number; folder?: string; message?: string }>("/api/import/ping") });
-  const { run, start } = useScanRun(() => { void qc.invalidateQueries({ queryKey: ["docs"] }); void qc.invalidateQueries({ queryKey: ["tasks"] }); void qc.invalidateQueries({ queryKey: ["importer"] }); }, (s?.scanAi ?? "off") !== "off");
+  const { run, start } = useScanRun(() => { void qc.invalidateQueries({ queryKey: ["docs"] }); void qc.invalidateQueries({ queryKey: ["tasks"] }); void qc.invalidateQueries({ queryKey: ["importer"] }); }, (s?.scanAi ?? "off") !== "off", s?.ocrScan ?? true);
   const busy = !!run?.running;
   const makeScript = async () => {
     const bytes = crypto.getRandomValues(new Uint8Array(24));
@@ -357,6 +395,10 @@ function ImporterCard() {
               <option value="off">Không dùng AI — phân loại theo trích yếu</option>
               <option value="small">AI đọc tệp ≤ 8 MB (tốn hạn mức)</option>
             </select>
+          </label>
+          <label className="flex items-center gap-1.5 text-sm text-muted" title="Google Drive đọc chữ trong bản sao (không dùng AI) để điền số, ngày, nơi ban hành, người ký. Cần Apps Script v7 và dịch vụ Drive API.">
+            <input type="checkbox" className="h-4 w-4" checked={s?.ocrScan ?? true} disabled={busy || !s} onChange={(e) => save.mutate({ ocrScan: e.target.checked })} />
+            Đọc chữ (OCR Google Drive)
           </label>
         </div>
       </form>
@@ -413,6 +455,7 @@ function ImporterCard() {
               )}
             </li>
             <li>Đăng nhập Google bằng <b>tài khoản được chia sẻ công văn</b>, mở <a className="text-brand hover:underline" href="https://script.google.com/home/projects/create" target="_blank" rel="noopener noreferrer">script.google.com → Dự án mới</a>, xoá mã có sẵn, dán mã, bấm 💾 Lưu.</li>
+            <li>Để <b>đọc chữ</b> (OCR): thanh bên trái → <b>Services</b> (+) → <b>Drive API</b> → Add.</li>
             <li>Chọn hàm <b>setup</b> → <b>Run</b> → cấp quyền (Advanced → Go to … → Allow).</li>
             <li><b>Deploy → New deployment</b> → bánh răng chọn <b>Web app</b> → Execute as: <b>Me</b> · Who has access: <b>Anyone</b> → Deploy.</li>
             <li>
@@ -551,7 +594,10 @@ function DocRow({ d, attachments, showMove, tax }: { d: PrivateDocument; attachm
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState(false);
-  const [form, setForm] = useState({ subject: d.subject ?? "", number: d.number ?? "", issuer: d.issuer ?? "", signatory: d.signatory ?? "", issuedDate: d.issuedDate ?? "", deadline: d.deadline ?? "", category: d.category ?? "", topic: d.topic ?? d.extraction?.topic ?? "", unit: d.unit ?? "", notes: d.notes ?? "" });
+  const formOf = (x: PrivateDocument) => ({ subject: x.subject ?? "", number: x.number ?? "", issuer: x.issuer ?? "", signatory: x.signatory ?? "", issuedDate: x.issuedDate ?? "", receivedDate: x.receivedDate ?? "", deadline: x.deadline ?? "", category: x.category ?? "", topic: x.topic ?? x.extraction?.topic ?? "", unit: x.unit ?? "", notes: x.notes ?? "" });
+  const [form, setForm] = useState(() => formOf(d));
+  // Fields filled on the server (OCR, AI, scan) show up in the form instead of being overwritten by a stale copy.
+  useEffect(() => setForm(formOf(d)), [d.updatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
   const labels = tax.groups.map((g) => g.label);
   const formTopics = tax.groups.find((g) => g.label === form.category)?.topics ?? [];
   const inv = () => { void qc.invalidateQueries({ queryKey: ["docs"] }); void qc.invalidateQueries({ queryKey: ["tasks"] }); };
@@ -569,10 +615,11 @@ function DocRow({ d, attachments, showMove, tax }: { d: PrivateDocument; attachm
   const { kind, rest } = splitDocKind(d.subject ?? "");
   const kindNo = [kind, d.number].filter(Boolean).join(" ");
   // Copies over the AI size limit are kept and linked, but only the owner can read them.
-  const needsReading = d.source === "drive_import" && !d.extraction && d.sizeBytes > AI_READ_LIMIT_BYTES;
-  const received = formatDateOnly(vnDateOf(new Date(d.createdAt)));
+  const needsReading = d.source === "drive_import" && !d.extraction && !d.textRead && d.sizeBytes > AI_READ_LIMIT_BYTES;
+  const received = formatDateOnly(d.receivedDate ?? vnDateOf(new Date(d.createdAt)));
+  const readText = useMutation({ mutationFn: () => post<{ ok: boolean; message: string }>("/api/import/step", { action: "read", docId: d.id }), onSuccess: inv });
   const nn = (v: string) => (v.trim() ? v.trim() : null);
-  const save = () => upd.mutate({ subject: nn(form.subject), number: nn(form.number), issuer: nn(form.issuer), signatory: nn(form.signatory), issuedDate: nn(form.issuedDate), deadline: nn(form.deadline), category: nn(form.category), topic: formTopics.some((t) => t.name === form.topic) ? form.topic : null, unit: nn(form.unit), notes: nn(form.notes) });
+  const save = () => upd.mutate({ subject: nn(form.subject), number: nn(form.number), issuer: nn(form.issuer), signatory: nn(form.signatory), issuedDate: nn(form.issuedDate), ...(form.receivedDate ? { receivedDate: form.receivedDate } : {}), deadline: nn(form.deadline), category: nn(form.category), topic: formTopics.some((t) => t.name === form.topic) ? form.topic : null, unit: nn(form.unit), notes: nn(form.notes) });
   const applyAi = () => {
     const f = d.extraction?.fields;
     if (!f) return;
@@ -647,10 +694,11 @@ function DocRow({ d, attachments, showMove, tax }: { d: PrivateDocument; attachm
             <label className="grid gap-1 text-xs">Nơi ban hành<input className={inp} value={form.issuer} onChange={(e) => setForm({ ...form, issuer: e.target.value })} /></label>
             <label className="grid gap-1 text-xs">Người ký<input className={inp} value={form.signatory} onChange={(e) => setForm({ ...form, signatory: e.target.value })} /></label>
             <label className="grid gap-1 text-xs">Ngày ban hành<input type="date" className={inp} value={form.issuedDate} onChange={(e) => setForm({ ...form, issuedDate: e.target.value })} /></label>
+            <label className="grid gap-1 text-xs">Ngày nhận (xếp vào năm học)<input type="date" className={inp} value={form.receivedDate} onChange={(e) => setForm({ ...form, receivedDate: e.target.value })} /></label>
             <label className="grid gap-1 text-xs font-medium">Hạn thực hiện (tạo việc + nhắc)<input type="date" className={inp} value={form.deadline} onChange={(e) => setForm({ ...form, deadline: e.target.value })} /></label>
             <label className="grid gap-1 text-xs">Nhóm
               <select aria-label="Nhóm" className={inp} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value, topic: "" })}>
-                <option value="">Chưa phân nhóm</option>
+                <option value="">VB khác (chưa phân nhóm)</option>
                 {tax.groups.map((g) => <option key={g.id} value={g.label}>{g.label}</option>)}
                 {form.category && !labels.includes(form.category) && <option value={form.category}>{form.category}</option>}
               </select>
@@ -666,6 +714,11 @@ function DocRow({ d, attachments, showMove, tax }: { d: PrivateDocument; attachm
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="primary" onClick={save} disabled={upd.isPending}>Lưu thông tin</Button>
+            {mode !== "demo" && d.driveFileId && d.uploadState === "stored" && (
+              <Button onClick={() => readText.mutate()} disabled={readText.isPending || d.classification === "confidential"} title="Google Drive đọc chữ trong tệp (không dùng AI), điền các ô còn trống">
+                <FileText size={14} aria-hidden /> {readText.isPending ? "Đang đọc chữ…" : d.textRead ? "Đọc chữ lại" : "Đọc chữ"}
+              </Button>
+            )}
             <Button onClick={() => analyze.mutate()} disabled={analyze.isPending || d.classification === "confidential"} title={d.classification === "confidential" ? "Tài liệu Mật không gửi tới AI" : undefined}>
               <Sparkles size={14} aria-hidden /> {analyze.isPending ? "AI đang đọc…" : "AI trích xuất"}
             </Button>
@@ -682,6 +735,18 @@ function DocRow({ d, attachments, showMove, tax }: { d: PrivateDocument; attachm
             <Button variant="ghost" onClick={() => { const c = window.prompt(`Gõ "${d.id}" để xác nhận xoá tệp:`); if (c === d.id) remove.mutate(); }}>Xoá</Button>
           </div>
           {analyze.data && <p className={`text-sm ${analyze.data.ok ? "text-ok" : "text-warn"}`}>{analyze.data.message}</p>}
+          {readText.data && <p className={`text-sm ${readText.data.ok ? "text-ok" : "text-warn"}`}>{readText.data.message}</p>}
+          {readText.isError && <p className="text-sm text-bad">{readText.error instanceof ApiError ? readText.error.message : "Lỗi"}</p>}
+          {d.textRead && (
+            <div className="rounded-lg border border-dashed border-line p-3 text-sm">
+              <div className="mb-1 flex flex-wrap items-center gap-2"><b>Đọc tự động từ văn bản</b><Badge tone="warn">Máy đọc — hãy kiểm tra với văn bản gốc</Badge></div>
+              <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5">
+                {([["Loại", d.textRead.kind], ["Số", d.textRead.fields.number], ["Ngày ban hành", d.textRead.fields.issuedDate && formatDateOnly(d.textRead.fields.issuedDate)], ["Nơi ban hành", d.textRead.fields.issuer], ["Người ký", d.textRead.fields.signatory], ["Trích yếu", d.textRead.fields.subject]] as const).flatMap(([k, v]) => [<dt key={`${k}t`} className="text-muted">{k}</dt>, <dd key={`${k}d`}>{v || <span className="text-muted">không thấy</span>}</dd>])}
+              </dl>
+              {d.textRead.deadlines.length > 0 && <div className="mt-1"><b>Hạn trong văn bản:</b> {d.textRead.deadlines.map((x) => `${formatDateOnly(x.date)} — “${x.quote}”`).join("; ")} <span className="text-xs text-muted">(đã thêm vào Việc cần làm, chờ bạn chấp nhận)</span></div>}
+              <div className="mt-1 text-xs text-muted">Google Drive OCR · {d.textRead.chars.toLocaleString("vi")} ký tự · {formatVnDateTime(d.textRead.at)}</div>
+            </div>
+          )}
           {analyze.isError && <p className="text-sm text-bad">{analyze.error instanceof ApiError ? analyze.error.message : "Lỗi"}</p>}
           {d.extraction && (
             <div className="rounded-lg border border-dashed border-line p-3 text-sm">
