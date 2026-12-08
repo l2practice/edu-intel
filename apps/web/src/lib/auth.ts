@@ -35,9 +35,9 @@ export async function onUser(cb: (u: User | null) => void): Promise<() => void> 
   return onAuthStateChanged(auth, cb);
 }
 
-export async function idToken(): Promise<string | null> {
+export async function idToken(forceRefresh = false): Promise<string | null> {
   const auth = await getFirebaseAuth();
-  return auth.currentUser ? auth.currentUser.getIdToken() : null;
+  return auth.currentUser ? auth.currentUser.getIdToken(forceRefresh) : null;
 }
 
 /** Logout clears every trace of user data on this device. */
