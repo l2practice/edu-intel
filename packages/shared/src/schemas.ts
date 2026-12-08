@@ -346,6 +346,10 @@ export const PrivateDocument = z.object({
   /** Owner explicitly confirmed cloud-AI processing is authorised for this file. */
   cloudAiAuthorized: z.boolean(),
   category: z.string().max(100).nullable(),
+  /** Topic (chủ đề) within the group, from the owner's taxonomy; the tree view's branch. */
+  topic: z.string().max(120).nullable().default(null),
+  /** Owner ticked "Đã xử lý". */
+  done: z.boolean().default(false),
   year: z.number().int().min(1990).max(2100).nullable(),
   unit: z.string().max(200).nullable(),
   issuer: z.string().max(200).nullable(),

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { classifyByKeywords, DEFAULT_TAXONOMY, DnuTaxonomy, normVi } from "./dnuGroups";
 import { classifyTitleByKeywords, groupWithAttachments, matchesRow, parseZaloMessage, receivedDateFrom, splitDocKind } from "./zaloMessage";
 
 // The Khoa's message as the owner pasted it (01/12/2026).
@@ -73,5 +74,25 @@ describe("keyword groups for the 02/12 message", () => {
     const d = (fileName: string, number: string | null, subject: string | null) => ({ fileName, number, subject });
     const g = groupWithAttachments([d("2210 - Kèm quy che.pdf", "2210", "Quyết định V/v Quy chế"), d("2210.pdf", "2210", "Quyết định V/v Quy chế"), d("2242.pdf", "2242", "Thông báo V/v lịch học"), d("x.pdf", null, null), d("y.pdf", null, null)]);
     expect(g.map((x) => [x.main.fileName, x.attachments.map((a) => a.fileName)])).toEqual([["2210.pdf", ["2210 - Kèm quy che.pdf"]], ["2242.pdf", []], ["x.pdf", []], ["y.pdf", []]]);
+  });
+});
+
+describe("owner's taxonomy: keywords, specificity, custom groups", () => {
+  it("the most specific keyword wins; tone marks and * wildcards are understood", () => {
+    expect(classifyByKeywords(DEFAULT_TAXONOMY, "Thông báo nâng lương thường xuyên").topic).toBe("Chế độ nhân sự (lương, cử đi học, chức danh)");
+    expect(classifyByKeywords(DEFAULT_TAXONOMY, "Kế hoạch thưởng cho bài báo quốc tế").topic).toBe("Thưởng công bố khoa học và sở hữu trí tuệ");
+    expect(classifyByKeywords(DEFAULT_TAXONOMY, "Hướng dẫn KHOÁ LUẬN tốt nghiệp").topic).toBe("Thực tập và khóa luận tốt nghiệp");
+    expect(normVi("Thuỷ  KHOÁ")).toBe(normVi("thủy khóa"));
+  });
+  it("a group the owner adds classifies with its own keywords; onlyGroup limits the search", () => {
+    const t = DnuTaxonomy.parse({ groups: [...DEFAULT_TAXONOMY.groups, { id: "bo_mon", short: "Bộ môn", label: "Bộ môn SP Anh", topics: [{ id: "hop_bm", name: "Họp bộ môn", keywords: ["họp bộ môn", "biên bản*bộ môn"] }] }] });
+    expect(classifyByKeywords(t, "Giấy mời họp bộ môn tháng 12")).toEqual({ group: "Bộ môn SP Anh", topic: "Họp bộ môn" });
+    expect(classifyByKeywords(t, "Biên bản sinh hoạt bộ môn").topic).toBe("Họp bộ môn");
+    expect(classifyByKeywords(t, "Lịch thi kết thúc học phần", "Bộ môn SP Anh").topic).toBeNull();
+  });
+  it("rejects duplicate group or topic names", () => {
+    const g = DEFAULT_TAXONOMY.groups[0]!;
+    expect(DnuTaxonomy.safeParse({ groups: [g, { ...g, id: "khac" }] }).success).toBe(false);
+    expect(DnuTaxonomy.safeParse({ groups: [g, { id: "x", short: "X", label: "X", topics: [{ ...g.topics[0]!, id: "x1" }] }] }).success).toBe(false);
   });
 });

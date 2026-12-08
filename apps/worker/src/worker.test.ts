@@ -335,7 +335,7 @@ describe("Google Drive OAuth", () => {
     const store = new MemoryStore();
     const bad = call(store, e, "POST", "/api/docs", { fileName: "x.pdf", mimeType: "application/pdf", sizeBytes: 10, sha256: "a".repeat(64), headB64: btoa("MZ\x90\x00"), classification: "internal" });
     await expect(bad).rejects.toMatchObject({ code: "invalid_upload" });
-    const doc: PrivateDocument = { v: 1, id: "doc1", uid: "owner-1", driveFileId: "f1", fileName: "a.pdf", mimeType: "application/pdf", sizeBytes: 10, sha256: "b".repeat(64), classification: "internal", cloudAiAuthorized: true, category: null, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, subject: null, deadline: null, notes: null, extraction: null, uploadState: "stored", ocrState: "not_needed", archived: false, source: "upload", driveUrl: null, sourceFileId: null, sharedBy: null, aiRequested: false, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() };
+    const doc: PrivateDocument = { v: 1, id: "doc1", uid: "owner-1", driveFileId: "f1", fileName: "a.pdf", mimeType: "application/pdf", sizeBytes: 10, sha256: "b".repeat(64), classification: "internal", cloudAiAuthorized: true, category: null, topic: null, done: false, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, subject: null, deadline: null, notes: null, extraction: null, uploadState: "stored", ocrState: "not_needed", archived: false, source: "upload", driveUrl: null, sourceFileId: null, sharedBy: null, aiRequested: false, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() };
     await store.commit([{ type: "set", col: COL.privateDocs("owner-1"), id: "doc1", data: doc as never }]);
     const r = await (await call(store, e, "PATCH", "/api/docs/doc1", { classification: "confidential" })).json() as PrivateDocument;
     expect(r.cloudAiAuthorized).toBe(false);
@@ -549,6 +549,17 @@ describe("DNU documents: upload, AI extraction, deadlines, reminders", () => {
     expect(r2.extraction!.deadlines.map((x) => x.date)).toEqual(["2026-12-10"]); // date not in its quote dropped
     const tasks = Object.values(store.dump()[COL.tasks("owner-1")]!) as { status: string; dueDate: string }[];
     expect(tasks).toEqual([expect.objectContaining({ status: "proposed", dueDate: "2026-12-10" })]);
+  });
+
+  it("a PATCH changes only the fields it sends (moving a group keeps subject, deadline and notes)", async () => {
+    const store = new MemoryStore();
+    const id = await upload(store, "internal");
+    await call(store, e, "PATCH", `/api/docs/${id}`, { subject: "Nộp đề cương", deadline: "2026-12-10", notes: "gấp" });
+    await call(store, e, "PATCH", `/api/docs/${id}`, { category: "Đào tạo và Giảng dạy" });
+    await call(store, e, "PATCH", `/api/docs/${id}`, { done: true });
+    const d = (await store.get<PrivateDocument>(COL.privateDocs("owner-1"), id))!.data;
+    expect(d).toMatchObject({ subject: "Nộp đề cương", deadline: "2026-12-10", notes: "gấp", category: "Đào tạo và Giảng dạy", done: true });
+    expect((await store.get<{ status: string }>(COL.tasks("owner-1"), `task_doc_${id}`))!.data.status).toBe("todo");
   });
 
   it("a document deadline becomes a task and reminds once the day before and on the day", async () => {
@@ -952,5 +963,32 @@ describe("Apps Script HTML answers are explained", () => {
     const r = await worker.fetch(new Request("https://eduintel-api.example.workers.dev/"), env({ APP_URL: "https://l2practice.github.io/edu-intel/" }) as never);
     expect(r.status).toBe(302);
     expect(r.headers.get("Location")).toBe("https://l2practice.github.io/edu-intel/");
+  });
+});
+
+describe("DNU taxonomy: owner-edited groups never delete documents", () => {
+  it("renames follow by id; a deleted group's documents go to Chưa phân nhóm; topics are cleared when they no longer fit", async () => {
+    const { DEFAULT_TAXONOMY } = await import("@eduintel/shared");
+    const store = new MemoryStore();
+    const e = env();
+    const base = { v: 1, uid: "owner-1", driveFileId: "f", fileName: "a.pdf", mimeType: "application/pdf", sizeBytes: 10, sha256: "b".repeat(64), classification: "internal", cloudAiAuthorized: false, done: false, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, subject: null, deadline: null, notes: null, extraction: null, uploadState: "stored", ocrState: "not_needed", archived: false, source: "upload", driveUrl: null, sourceFileId: null, sharedBy: null, aiRequested: false, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() };
+    const put = (id: string, category: string | null, topic: string | null) => ({ type: "set" as const, col: COL.privateDocs("owner-1"), id, data: { ...base, id, category, topic } });
+    await store.commit([put("doc_a1", "Đào tạo và Giảng dạy", "Rà soát đề cương chi tiết học phần"), put("doc_b2", "Thi đua và Khen thưởng", "Bình xét danh hiệu thi đua"), put("doc_c3", "Khảo thí và Đảm bảo chất lượng", "Chấm thi và phúc khảo")]);
+    const first = (await (await call(store, e, "GET", "/api/dnu/taxonomy")).json()) as { isDefault: boolean; taxonomy: typeof DEFAULT_TAXONOMY };
+    expect(first.isDefault).toBe(true);
+    const groups = DEFAULT_TAXONOMY.groups
+      .filter((g) => g.id !== "thi_dua")
+      .map((g) => (g.id === "dao_tao" ? { ...g, short: "Giảng dạy", label: "Giảng dạy và Đào tạo", topics: g.topics.map((t) => (t.id === "de_cuong" ? { ...t, name: "Đề cương học phần" } : t)) } : g.id === "khao_thi" ? { ...g, topics: g.topics.filter((t) => t.id !== "cham_thi") } : g));
+    const r = (await (await call(store, e, "PUT", "/api/dnu/taxonomy", { taxonomy: { groups } })).json()) as { renamed: number; ungrouped: number };
+    expect(r).toMatchObject({ renamed: 1, ungrouped: 1 });
+    const doc = async (id: string) => (await store.get<PrivateDocument>(COL.privateDocs("owner-1"), id))!.data;
+    expect(await doc("doc_a1")).toMatchObject({ category: "Giảng dạy và Đào tạo", topic: "Đề cương học phần" });
+    expect(await doc("doc_b2")).toMatchObject({ category: null, topic: null });
+    expect(await doc("doc_c3")).toMatchObject({ category: "Khảo thí và Đảm bảo chất lượng", topic: null });
+    const after = (await (await call(store, e, "GET", "/api/dnu/taxonomy")).json()) as { isDefault: boolean; taxonomy: { groups: { short: string }[] } };
+    expect(after.isDefault).toBe(false);
+    expect(after.taxonomy.groups.map((g) => g.short)).toContain("Giảng dạy");
+    // Duplicate names are refused (mapped to 400 invalid_request by errorResponse).
+    await expect(call(store, e, "PUT", "/api/dnu/taxonomy", { taxonomy: { groups: [groups[0], { ...groups[0], id: "copy" }] } })).rejects.toMatchObject({ name: "ZodError" });
   });
 });
