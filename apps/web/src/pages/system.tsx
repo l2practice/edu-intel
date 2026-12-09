@@ -1,9 +1,9 @@
-import { formatVnDateTime, geminiRelayScript, relativeVi, type Source, type SourceCheck, type SourceState, SYNC_STATE_LABEL, type SyncStatus } from "@eduintel/shared";
+import { formatVnDateTime, geminiRelayScript, isOwnSource, relativeVi, type Source, type SourceCheck, type SourceState, SYNC_STATE_LABEL, type SyncStatus } from "@eduintel/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { PlayCircle, Save } from "lucide-react";
+import { Plus, PlayCircle, Power, Save, Search, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { Badge, Button, Card, cx, EmptyState, ErrorState, PageHeader, Skeleton, StatTile } from "../components/ui";
-import { ApiError, api, get, mode, patch, post } from "../lib/api";
+import { ApiError, api, del, get, mode, patch, post } from "../lib/api";
 import { clearLocalData } from "../lib/auth";
 import { appNow } from "../lib/clock";
 
@@ -19,15 +19,25 @@ export function SourcesPage() {
   const q = useSources();
   const qc = useQueryClient();
   const [edit, setEdit] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
   const seed = useMutation({ mutationFn: () => post<{ created: number }>("/api/sources/seed"), onSuccess: () => qc.invalidateQueries() });
+  const toggle = useMutation({ mutationFn: (s: SourceRow) => patch(`/api/sources/${s.id}`, { enabled: !s.enabled }), onSuccess: () => qc.invalidateQueries({ queryKey: ["sources"] }) });
+  const remove = useMutation({ mutationFn: (id: string) => del(`/api/sources/${id}`), onSuccess: () => qc.invalidateQueries({ queryKey: ["sources"] }) });
   return (
     <>
       <PageHeader
         title="Quản lý nguồn"
         subtitle="Danh mục nguồn có thể chỉnh sửa. Nguồn chỉ được gắn “Đã xác minh” sau khi tải và phân tích thật thành công. Tôn trọng robots/điều khoản; không vượt đăng nhập, paywall, CAPTCHA."
         scope="sources"
-        actions={<Button onClick={() => seed.mutate()} disabled={seed.isPending}>Nạp danh mục ứng viên{seed.data ? ` (+${seed.data.created})` : ""}</Button>}
+        actions={
+          <>
+            <Button variant="primary" onClick={() => setAdding(true)} disabled={mode === "demo"} title={mode === "demo" ? "Không khả dụng trong DEMO" : undefined}><Plus size={14} aria-hidden /> Thêm nguồn</Button>
+            <Button onClick={() => seed.mutate()} disabled={seed.isPending}>Nạp danh mục ứng viên{seed.data ? ` (+${seed.data.created})` : ""}</Button>
+          </>
+        }
       />
+      {adding && <AddSource onClose={() => setAdding(false)} />}
+      {(toggle.isError || remove.isError) && <p className="mb-2 text-sm text-bad">{[toggle.error, remove.error].map((e) => (e instanceof ApiError ? e.message : e ? "Lỗi" : "")).filter(Boolean).join(" · ")}</p>}
       {q.isLoading ? <Skeleton /> : q.isError ? <ErrorState error={q.error} /> : q.data!.sources.length === 0 ? (
         <EmptyState title="Chưa có nguồn">Bấm “Nạp danh mục ứng viên” để thêm các nguồn gợi ý (chưa được xác minh).</EmptyState>
       ) : (
@@ -42,7 +52,11 @@ export function SourcesPage() {
                 <Badge>{s.trustTier}</Badge>
                 <Badge>{s.region}</Badge>
                 <span className="text-xs text-muted">mỗi {s.cadenceMinutes} phút</span>
-                <Button variant="ghost" className="ml-auto" onClick={() => setEdit(s.id)}>Sửa</Button>
+                <div className="ml-auto flex gap-1">
+                  <Button variant="ghost" onClick={() => toggle.mutate(s)} disabled={toggle.isPending} ariaLabel={`${s.enabled ? "Tắt" : "Bật"} nguồn ${s.name}`}><Power size={14} aria-hidden /> {s.enabled ? "Tắt" : "Bật"}</Button>
+                  <Button variant="ghost" onClick={() => setEdit(s.id)}>Sửa</Button>
+                  {isOwnSource(s.id) && <Button variant="ghost" ariaLabel={`Xoá nguồn ${s.name}`} disabled={remove.isPending} onClick={() => window.confirm(`Xoá nguồn “${s.name}”? Các tin đã lấy về vẫn giữ.`) && remove.mutate(s.id)}><Trash2 size={14} aria-hidden /></Button>}
+                </div>
               </div>
               <a href={s.url} target="_blank" rel="noopener noreferrer nofollow" className="mt-1 block truncate text-xs text-brand hover:underline">{s.url}</a>
               {s.notes && <p className="mt-1 text-xs text-muted">{s.notes}</p>}
@@ -51,6 +65,82 @@ export function SourcesPage() {
         </div>
       )}
     </>
+  );
+}
+
+interface Proposal { name: string; url: string; homepage: string; adapter: "rss" | "html_list"; listConfig: { linkPattern: string; itemMarker: string | null } | null; allowedHosts: string[]; type: Source["type"]; trustTier: Source["trustTier"]; region: Source["region"]; cadenceMinutes: number; robotsNote: string; how: string }
+type Discovery = { ok: true; proposal: Proposal; preview: { title: string; link: string; publishedAt: string | null }[]; existing: { id: string; name: string; enabled: boolean } | null } | { ok: false; reason: string; message: string };
+
+const TYPE_LABEL: Record<Source["type"], string> = { university: "Trường đại học", news: "Báo / tin tức", province: "Sở / cơ quan địa phương", ministry: "Bộ", legal_gazette: "Công báo / văn bản", other: "Khác" };
+const TIER_LABEL: Record<Source["trustTier"], string> = { official_university: "Chính thức – trường", official_gov: "Chính thức – nhà nước", press: "Báo chí", other: "Khác" };
+const REGION_LABEL: Record<Source["region"], string> = { dong_nai: "Đồng Nai", south: "Miền Nam", mekong: "ĐBSCL", national: "Toàn quốc", other: "Khác" };
+
+/** "Thêm nguồn": paste a link → the Worker finds RSS or the article list → preview → save. */
+function AddSource({ onClose }: { onClose: () => void }) {
+  const qc = useQueryClient();
+  const [url, setUrl] = useState("");
+  const [f, setF] = useState<Proposal | null>(null);
+  const find = useMutation({
+    mutationFn: (u: string) => post<Discovery>("/api/sources/discover", { url: u }),
+    onSuccess: (r) => setF(r.ok ? r.proposal : null),
+  });
+  const save = useMutation({
+    mutationFn: (p: Proposal) => post<Source>("/api/sources", { ...p, notes: `Thêm bằng link. ${p.how}` }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["sources"] }); onClose(); },
+  });
+  const r = find.data;
+  const inp = "h-10 w-full rounded-lg border border-line bg-bg px-3 text-sm";
+  const sel = (label: string, value: string, opts: Record<string, string>, on: (v: string) => void) => (
+    <label className="grid gap-1 text-xs">{label}<select className={inp} value={value} onChange={(e) => on(e.target.value)}>{Object.entries(opts).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+  );
+  return (
+    <Card className="mb-3">
+      <div className="mb-2 flex items-center gap-2">
+        <h2 className="font-semibold text-navy">Thêm nguồn bằng link</h2>
+        <button type="button" aria-label="Đóng thêm nguồn" onClick={onClose} className="ml-auto inline-flex h-9 w-9 items-center justify-center rounded-lg text-muted hover:bg-bg"><X size={18} aria-hidden /></button>
+      </div>
+      <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); setF(null); save.reset(); find.mutate(url); }}>
+        <label className="grid min-w-[16rem] flex-1 gap-1 text-xs">Link trang web, chuyên mục tin hoặc RSS
+          <input className={inp} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="vd: https://dnpu.edu.vn/tin-tuc" inputMode="url" autoCapitalize="none" required />
+        </label>
+        <Button type="submit" variant="primary" className="self-end" disabled={find.isPending || url.trim().length < 3}><Search size={14} aria-hidden /> {find.isPending ? "Đang kiểm tra…" : "Kiểm tra"}</Button>
+      </form>
+      <p className="mt-1 text-xs text-muted">App đọc robots.txt, tìm RSS (nếu có), nếu không thì tìm danh sách bài viết trên trang. Không vượt chặn bot, đăng nhập hay CAPTCHA.</p>
+      {find.isError && <p className="mt-2 text-sm text-bad">{find.error instanceof ApiError ? find.error.message : "Lỗi"}</p>}
+      {r && !r.ok && <p className="mt-2 rounded-lg bg-bg p-2 text-sm text-bad">{r.message}</p>}
+      {r?.ok && f && (
+        <div className="mt-3 grid gap-3">
+          <div className="text-sm">
+            <Badge tone="ok">{f.adapter === "rss" ? "RSS" : "Danh sách trên trang"}</Badge> <span className="text-muted">{f.how} {f.robotsNote}</span>
+            {r.existing && <p className="mt-1 text-warn">Nguồn này đã có: “{r.existing.name}”{r.existing.enabled ? "" : " (đang tắt — bật lại trong danh sách)"}.</p>}
+          </div>
+          <div>
+            <h3 className="mb-1 text-xs font-semibold text-muted">Xem trước {r.preview.length} tin đầu</h3>
+            <ol className="grid gap-1 text-sm">
+              {r.preview.map((i) => (
+                <li key={i.link} className="truncate">
+                  {i.publishedAt && <span className="tabular mr-2 text-xs text-muted">{formatVnDateTime(i.publishedAt)}</span>}
+                  <a href={i.link} target="_blank" rel="noopener noreferrer nofollow" className="text-brand hover:underline">{i.title}</a>
+                </li>
+              ))}
+            </ol>
+          </div>
+          <div className="grid gap-2 md:grid-cols-2">
+            <label className="grid gap-1 text-xs md:col-span-2">Tên nguồn<input className={inp} value={f.name} maxLength={160} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
+            {sel("Loại", f.type, TYPE_LABEL, (v) => setF({ ...f, type: v as Source["type"] }))}
+            {sel("Độ tin cậy", f.trustTier, TIER_LABEL, (v) => setF({ ...f, trustTier: v as Source["trustTier"] }))}
+            {sel("Vùng", f.region, REGION_LABEL, (v) => setF({ ...f, region: v as Source["region"] }))}
+            {sel("Chu kỳ kiểm tra", String(f.cadenceMinutes), { "60": "Mỗi giờ", "120": "Mỗi 2 giờ", "360": "Mỗi 6 giờ", "720": "Mỗi 12 giờ", "1440": "Mỗi ngày" }, (v) => setF({ ...f, cadenceMinutes: Number(v) }))}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="primary" onClick={() => save.mutate(f)} disabled={save.isPending || !f.name.trim() || !!r.existing}><Save size={14} aria-hidden /> {save.isPending ? "Đang lưu…" : "Lưu nguồn"}</Button>
+            <Button variant="ghost" onClick={onClose}>Huỷ</Button>
+            <span className="text-xs text-muted">Nguồn mới là “Ứng viên”; thành “Đã xác minh” sau lần lấy tin thành công đầu tiên.</span>
+          </div>
+          {save.isError && <p className="text-sm text-bad">{save.error instanceof ApiError ? save.error.message : "Lỗi"}</p>}
+        </div>
+      )}
+    </Card>
   );
 }
 
@@ -89,7 +179,9 @@ export function SourceHealthPage() {
   const now = appNow();
   const [checks, setChecks] = useState<string | null>(null);
   const test = useMutation({ mutationFn: (id: string) => post<{ ok: boolean; message?: string; check?: SourceCheck }>(`/api/sources/${id}/test`), onSettled: () => qc.invalidateQueries() });
-  const enabled = q.data?.sources.filter((s) => s.enabled) ?? [];
+  // Sources without a reader yet are listed apart, not counted as errors.
+  const enabled = q.data?.sources.filter((s) => s.enabled && s.adapterSupported) ?? [];
+  const noReader = q.data?.sources.filter((s) => s.enabled && !s.adapterSupported) ?? [];
   return (
     <>
       <PageHeader title="Sức khỏe nguồn" subtitle="Trạng thái từng nguồn. “Không có mục mới” khác “lỗi”: một lần kiểm tra thành công mà không có gì mới vẫn là bình thường." scope="sources" />
@@ -101,6 +193,7 @@ export function SourceHealthPage() {
             <StatTile label="Cũ / một phần" value={enabled.filter((s) => s.sync.state === "stale" || s.sync.state === "partial").length} tone="warn" />
             <StatTile label="Lỗi / chưa chạy" value={enabled.filter((s) => s.sync.state === "failed" || s.sync.state === "never_synced").length} tone="bad" />
           </div>
+          {noReader.length > 0 && <p className="mb-2 text-xs text-muted">Không tính {noReader.length} nguồn chưa có bộ đọc: {noReader.map((s) => s.name).join("; ")}.</p>}
           <div className="overflow-x-auto rounded-xl border border-line bg-card">
             <table className="w-full min-w-[880px] text-sm">
               <thead className="bg-bg text-left text-xs text-muted">
