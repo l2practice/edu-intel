@@ -235,3 +235,23 @@ test("opening an item marks it read everywhere (unread dot disappears on other t
   await expect(again).toBeVisible();
   await expect(again.getByRole("img", { name: "Chưa đọc" })).toHaveCount(0);
 });
+
+test("sources and source health: search without accents and sort A→Z / Z→A", async ({ page }) => {
+  await enterDemo(page);
+  for (const path of ["nguon", "suc-khoe-nguon"]) {
+    await page.evaluate((p) => { history.pushState({}, "", `${location.pathname.replace(/\/[^/]*$/, "")}/${p}`); dispatchEvent(new PopStateEvent("popstate")); }, path);
+    const search = page.getByRole("searchbox", { name: "Tìm nguồn" });
+    await expect(search).toBeVisible();
+    await search.fill("tuoi tre");
+    await expect(page.getByText(/\d+\/\d+ nguồn/)).toBeVisible();
+    const names = path === "nguon" ? page.locator("article h2") : page.locator("tbody tr td:first-child > div.font-medium");
+    await expect(names.first()).toContainText("Tuổi Trẻ");
+    await search.fill("");
+    await page.getByRole("combobox", { name: "Sắp xếp nguồn" }).selectOption("name");
+    const az = await names.allTextContents();
+    expect(az).toEqual([...az].sort((a, b) => a.localeCompare(b, "vi")));
+    await page.getByRole("combobox", { name: "Sắp xếp nguồn" }).selectOption("name_desc");
+    const za = await names.allTextContents();
+    expect(za).toEqual([...az].reverse());
+  }
+});
