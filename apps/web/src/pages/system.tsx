@@ -1,6 +1,6 @@
 import { foldVi, formatVnDateTime, geminiRelayScript, isOwnSource, relativeVi, type Source, type SourceCheck, type SourceState, SYNC_STATE_LABEL, type SyncStatus } from "@eduintel/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Plus, PlayCircle, Power, Save, Search, Trash2, X } from "lucide-react";
+import { ExternalLink, Plus, PlayCircle, Power, Save, Search, Trash2, X } from "lucide-react";
 import { useState } from "react";
 import { Badge, Button, Card, cx, EmptyState, ErrorState, PageHeader, Skeleton, StatTile } from "../components/ui";
 import { ApiError, api, del, get, mode, patch, post } from "../lib/api";
@@ -12,6 +12,29 @@ const useSources = () => useQuery({ queryKey: ["sources"], queryFn: () => get<{ 
 
 const VER_TONE: Record<string, "ok" | "neutral" | "bad" | "warn"> = { verified: "ok", candidate: "neutral", failing: "bad", blocked: "bad", disabled: "neutral" };
 const VER_LABEL: Record<string, string> = { verified: "Đã xác minh", candidate: "Ứng viên", failing: "Đang lỗi", blocked: "Bị chặn", disabled: "Tắt" };
+
+/** Plain-language reason for a fetch error, so the owner knows whether to open the site by hand. */
+function explainError(err: string | null | undefined): string | null {
+  if (!err) return null;
+  const code = Number(/HTTP (\d{3})/.exec(err)?.[1] ?? 0);
+  if (code === 401 || code === 403 || code === 429 || code >= 460) return "Trang chặn bot (không vượt chặn). Mở trang để xem tin thủ công.";
+  if (code === 404 || code === 410) return "Đường dẫn không còn: trang có thể đã đổi địa chỉ chuyên mục.";
+  if (code >= 500) return "Máy chủ của trang báo lỗi, hoặc từ chối máy chủ của app. Mở trang để xem thủ công.";
+  if (/timeout/i.test(err)) return "Trang phản hồi quá chậm.";
+  if (/0 items|no items/i.test(err)) return "Đọc được trang nhưng không thấy tin nào: trang có thể đã đổi giao diện.";
+  return null;
+}
+const isTrouble = (s: SourceRow) => s.verification === "failing" || s.verification === "blocked" || !!s.state?.lastError;
+
+/** Link to read the site by hand: its homepage (an RSS address is not meant for people). */
+function OpenSite({ s }: { s: SourceRow }) {
+  const href = s.adapter === "rss" ? (s.homepage ?? s.url) : s.url;
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer nofollow" className="inline-flex min-h-9 items-center gap-1 rounded-lg px-1 text-xs font-medium text-brand hover:underline" aria-label={`Mở trang ${s.name} (tab mới)`}>
+      Mở trang <ExternalLink size={12} aria-hidden />
+    </a>
+  );
+}
 
 /** Search sources by name, URL, region or type; accents optional ("can tho" finds "Cần Thơ"). */
 const matchSource = (s: SourceRow, q: string) => !q.trim() || foldVi(`${s.name} ${s.url} ${s.region} ${s.type} ${s.trustTier}`).includes(foldVi(q.trim()));
@@ -104,6 +127,13 @@ export function SourcesPage() {
                 </div>
               </div>
               <a href={s.url} target="_blank" rel="noopener noreferrer nofollow" className="mt-1 block truncate text-xs text-brand hover:underline">{s.url}</a>
+              {isTrouble(s) && (
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 rounded-lg bg-bg px-2 py-1 text-xs">
+                  {s.state?.lastError && <span className="text-bad">{s.state.lastError}</span>}
+                  <span className="text-muted">{explainError(s.state?.lastError) ?? "Nguồn đang lỗi. Mở trang để xem thủ công."}</span>
+                  <OpenSite s={s} />
+                </div>
+              )}
               {s.notes && <p className="mt-1 text-xs text-muted">{s.notes}</p>}
             </Card>
           ))}
@@ -250,7 +280,7 @@ export function SourceHealthPage() {
               <tbody>
                 {sortSources(enabled.filter((s) => matchSource(s, find)), sort).map((s) => (
                   <tr key={s.id} className="border-t border-line align-top">
-                    <td className="px-3 py-2"><div className="font-medium">{s.name}</div><Badge tone={VER_TONE[s.verification]}>{VER_LABEL[s.verification]}</Badge></td>
+                    <td className="px-3 py-2"><div className="font-medium">{s.name}</div><div className="flex flex-wrap items-center gap-1"><Badge tone={VER_TONE[s.verification]}>{VER_LABEL[s.verification]}</Badge>{isTrouble(s) && <OpenSite s={s} />}</div></td>
                     <td className="py-2"><Badge tone={s.sync.state === "fresh" ? "ok" : s.sync.state === "failed" ? "bad" : s.sync.state === "never_synced" ? "neutral" : "warn"}>{SYNC_STATE_LABEL[s.sync.state]}</Badge></td>
                     <td className="py-2 text-xs tabular">{s.state?.lastSuccessAt ? <>{formatVnDateTime(s.state.lastSuccessAt)}<br /><span className="text-muted">{relativeVi(s.state.lastSuccessAt, now)}</span></> : "chưa có"}</td>
                     <td className="py-2 text-xs tabular">{s.state?.lastAttemptAt ? formatVnDateTime(s.state.lastAttemptAt) : "chưa có"}</td>
@@ -259,6 +289,7 @@ export function SourceHealthPage() {
                     <td className="py-2 text-xs">
                       {s.state ? <>{s.state.lastStatus} · thấy {s.state.lastItemCount ?? 0}, mới {s.state.lastNewCount ?? 0}</> : "—"}
                       {s.state?.lastError && <div className="text-bad">{s.state.lastError}</div>}
+                      {explainError(s.state?.lastError) && <div className="text-muted">{explainError(s.state?.lastError)}</div>}
                     </td>
                     <td className="py-2 pr-3">
                       <div className="flex gap-1">
