@@ -22,3 +22,4 @@ export * from "./dnuGroups";
 export * from "./zaloMessage";
 export * from "./schoolYear";
 export * from "./adminDoc";
+export * from "./discover";

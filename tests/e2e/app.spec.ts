@@ -92,6 +92,9 @@ test("mobile bottom navigation and touch targets", async ({ page }, info) => {
 test("refresh and live-only actions are disabled in demo (no fake success)", async ({ page }) => {
   await enterDemo(page);
   await expect(page.getByRole("button", { name: "Làm mới dữ liệu" }).first()).toBeDisabled();
+  await page.evaluate(() => { history.pushState({}, "", `${location.pathname.replace(/\/[^/]*$/, "")}/nguon`); dispatchEvent(new PopStateEvent("popstate")); });
+  await expect(page.getByRole("heading", { level: 1, name: "Quản lý nguồn" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Thêm nguồn" })).toBeDisabled();
 });
 
 test("AI page has an API key field; key is a password input", async ({ page }) => {

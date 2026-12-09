@@ -1,5 +1,8 @@
 import {
   type AiSourceDoc,
+  hostAllowed,
+  isOwnSource,
+  ownSourceId,
   readAdminDoc,
   SCHOOL_YEAR_RE,
   schoolYearOf,
@@ -63,6 +66,7 @@ import type { Env } from "./env";
 import { analyzeItems, analyzePdf, classifyTitles, extractDocument, geminiCall, geminiError, resolveRelay, quotaPolicy, resolveAi, saveAiSettings, sourceDocFor, validateModel } from "./gemini";
 import { isLocalFile, isLocalSession, localDelete, localGet, localPut, localStart } from "./localFiles";
 import { safeFetchPdf } from "./fetcher";
+import { discoverSource } from "./discoverSource";
 import { HttpError, json, readJson } from "./http";
 import { emptyState } from "./ingest";
 import { loadTaxonomy, TAXONOMY_DOC } from "./taxonomy";
@@ -478,6 +482,54 @@ route("PATCH", "/api/sources/:id", async (c, p) => {
   if (!next.allowedHosts.some((h) => new URL(next.url).hostname.endsWith(h))) throw new HttpError(400, "url_not_in_allowed_hosts");
   await c.store.commit([{ type: "set", col: COL.sources, id: next.id, data: next as unknown as Record<string, unknown> }, ...snapshotOps([next]), audit("owner", "source_update", next.id, Object.keys(patch).join(","), c.now)]);
   return json(next);
+});
+
+/** "Thêm nguồn" step 1: work out how to read a pasted link and preview its first items. Saves nothing. */
+route("POST", "/api/sources/discover", async (c) => {
+  const b = z.object({ url: z.string().trim().min(3).max(500) }).parse(await readJson(c.req));
+  const out = await discoverSource(b.url, c.fetchImpl);
+  if (!out.ok) return json(out);
+  const { sources } = await loadSources(c.store, c.now);
+  const same = sources.find((s) => s.url.replace(/\/$/, "") === out.proposal.url.replace(/\/$/, ""));
+  return json({ ...out, existing: same ? { id: same.id, name: same.name, enabled: same.enabled } : null });
+});
+
+const NewSource = Source.pick({ name: true, url: true, homepage: true, adapter: true, listConfig: true, allowedHosts: true, type: true, trustTier: true, region: true, cadenceMinutes: true, notes: true, relevanceFilter: true }).extend({
+  adapter: z.enum(["rss", "html_list"]),
+  robotsNote: z.string().max(300).nullable().default(null),
+});
+
+/** "Thêm nguồn" step 2: save the source the owner confirmed. It starts as a candidate until its first good run. */
+route("POST", "/api/sources", async (c) => {
+  const b = NewSource.parse(await readJson(c.req));
+  if (!b.allowedHosts.some((h) => hostAllowed(new URL(b.url).hostname, [h]))) throw new HttpError(400, "url_not_in_allowed_hosts");
+  if (b.adapter === "html_list" && !b.listConfig) throw new HttpError(400, "list_config_required", "Thiếu mẫu liên kết bài viết");
+  const { sources } = await loadSources(c.store, c.now);
+  const dup = sources.find((s) => s.url.replace(/\/$/, "") === b.url.replace(/\/$/, ""));
+  if (dup) throw new HttpError(409, "duplicate_source", `Nguồn này đã có: ${dup.name}`);
+  const { robotsNote, ...rest } = b;
+  const s = Source.parse({
+    ...rest,
+    v: SCHEMA_VERSION,
+    id: ownSourceId(b.url),
+    enabled: true,
+    verification: "candidate",
+    robotsCheck: { checkedAt: c.now.toISOString(), allowed: true, note: robotsNote },
+    runner: "worker",
+    programs: b.type === "university" ? ["english_teacher_education", "english_language"] : [],
+    defaultTopics: [],
+  });
+  await c.store.commit([{ type: "set", col: COL.sources, id: s.id, data: s as unknown as Record<string, unknown> }, ...snapshotOps([s]), audit("owner", "source_create", s.id, s.url, c.now)]);
+  return json(s, 201);
+});
+
+/** Only sources the owner added can be deleted (a default one would come back on "Nạp danh mục"): turn those off instead. Items already read stay. */
+route("DELETE", "/api/sources/:id", async (c, p) => {
+  if (!isOwnSource(p.id!)) throw new HttpError(400, "seed_source", "Nguồn có sẵn chỉ tắt được, không xoá được");
+  const cur = await c.store.get<Source>(COL.sources, p.id!);
+  if (!cur) throw new HttpError(404, "not_found");
+  await c.store.commit([{ type: "delete", col: COL.sources, id: p.id! }, { type: "delete", col: COL.sourceState, id: p.id! }, snapshotInvalidateOp(), audit("owner", "source_delete", p.id!, cur.data.url, c.now)]);
+  return json({ ok: true });
 });
 
 /** Manual refresh: throttled per source; runs one source inline (bounded). */

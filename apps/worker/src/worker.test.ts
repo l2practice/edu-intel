@@ -1056,3 +1056,58 @@ describe("năm học: the list loads a whole school year, never a fixed count", 
     expect((await store.get<PrivateDocument>(COL.privateDocs("owner-1"), "doc_00000000"))!.data.schoolYear).toBe("2027-2028");
   });
 });
+
+describe("Thêm nguồn: paste a link, preview, save, turn off, delete", () => {
+  const html = (body: string, head = "") => new Response(`<html><head><title>Trường Đại học Mẫu</title>${head}</head><body>${body}</body></html>`, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+  const cards = Array.from({ length: 6 }, (_, i) => `<div class="card-news"><h3><a href="/tin-tuc/bai-viet-so-${i}-ve-hoat-dong-dao-tao">Bài viết số ${i} về hoạt động đào tạo của nhà trường</a></h3><p>Ngày đăng: 0${i + 1}/12/2026</p></div>`).join("");
+  const menu = `<nav><a href="/gioi-thieu/lich-su-hinh-thanh-va-phat-trien-truong">Lịch sử hình thành và phát triển trường</a></nav>`;
+
+  it("finds the article list of a page without RSS, previews it, saves it as a candidate, and deletes only owner-added sources", async () => {
+    const store = new MemoryStore();
+    const e = env();
+    const { f } = mockFetch({
+      "https://mau.edu.vn/robots.txt": () => new Response("User-agent: *\nDisallow: /admin\n", { headers: { "Content-Type": "text/plain" } }),
+      "https://mau.edu.vn/tin-tuc": () => html(menu + cards),
+    });
+    const r = (await (await call(store, e, "POST", "/api/sources/discover", { url: "mau.edu.vn/tin-tuc" }, f)).json()) as { ok: boolean; proposal: Record<string, unknown> & { listConfig: { linkPattern: string; itemMarker: string | null } }; preview: { title: string; publishedAt: string | null }[] };
+    expect(r.ok).toBe(true);
+    expect(r.proposal).toMatchObject({ adapter: "html_list", type: "university", allowedHosts: ["mau.edu.vn"] });
+    expect(r.preview).toHaveLength(5);
+    expect(r.preview.every((p) => p.title.startsWith("Bài viết số"))).toBe(true);
+    expect(r.preview[0]!.publishedAt).not.toBeNull();
+
+    const saved = await call(store, e, "POST", "/api/sources", r.proposal, f);
+    expect(saved.status).toBe(201);
+    const s = (await saved.json()) as Source;
+    expect(s.id).toMatch(/^own_mau_/);
+    expect(s.verification).toBe("candidate");
+    await expect(call(store, e, "POST", "/api/sources", r.proposal, f)).rejects.toMatchObject({ status: 409 });
+
+    // A default source can only be turned off; an owner-added one can be deleted.
+    await expect(call(store, e, "DELETE", "/api/sources/tuoitre_giaoduc")).rejects.toMatchObject({ status: 400 });
+    await call(store, e, "PATCH", `/api/sources/${s.id}`, { enabled: false });
+    expect((await store.get<Source>(COL.sources, s.id))!.data.enabled).toBe(false);
+    expect((await call(store, e, "DELETE", `/api/sources/${s.id}`)).status).toBe(200);
+    expect(await store.get(COL.sources, s.id)).toBeNull();
+  });
+
+  it("prefers an announced RSS feed; respects robots.txt; never gets past a bot block", async () => {
+    const store = new MemoryStore();
+    const e = env();
+    const rss = `<?xml version="1.0"?><rss version="2.0"><channel><title>Tin Mẫu</title><item><title>Tin một về tuyển sinh năm 2027</title><link>https://mau.edu.vn/tin-mot</link><pubDate>Tue, 08 Dec 2026 08:00:00 +0000</pubDate></item></channel></rss>`;
+    const { f } = mockFetch({
+      "https://mau.edu.vn/robots.txt": () => new Response("User-agent: *\nDisallow: /noi-bo\n", { headers: { "Content-Type": "text/plain" } }),
+      "https://mau.edu.vn/feed/": () => new Response(rss, { headers: { "Content-Type": "application/rss+xml" } }),
+      "https://mau.edu.vn/": () => html(cards, `<link rel="alternate" type="application/rss+xml" href="/feed/">`),
+      "https://chan.edu.vn/robots.txt": () => new Response("", { status: 404 }),
+      "https://chan.edu.vn/": () => new Response("blocked", { status: 403, headers: { "Content-Type": "text/html" } }),
+    });
+    const ok = (await (await call(store, e, "POST", "/api/sources/discover", { url: "https://mau.edu.vn/" }, f)).json()) as { ok: boolean; proposal: { adapter: string; url: string; name: string } };
+    expect(ok.proposal).toMatchObject({ adapter: "rss", url: "https://mau.edu.vn/feed/", name: "Tin Mẫu" });
+    const robots = (await (await call(store, e, "POST", "/api/sources/discover", { url: "https://mau.edu.vn/noi-bo/tin" }, f)).json()) as { ok: boolean; reason: string };
+    expect(robots).toMatchObject({ ok: false, reason: "robots" });
+    const blocked = (await (await call(store, e, "POST", "/api/sources/discover", { url: "chan.edu.vn" }, f)).json()) as { ok: boolean; message: string };
+    expect(blocked.ok).toBe(false);
+    expect(blocked.message).toMatch(/không vượt chặn/);
+  });
+});
