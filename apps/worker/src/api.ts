@@ -1,5 +1,7 @@
 import {
   type AiSourceDoc,
+  parseShortMessage,
+  splitDocKind,
   hostAllowed,
   isOwnSource,
   ownSourceId,
@@ -1244,10 +1246,61 @@ route("POST", "/api/import/plan", async (c) => {
   return json({ receivedDate: msg.receivedDate, rows: msg.rows.length, links, files });
 });
 
+/**
+ * "Tải lên" of a file received on Zalo without a Drive link: the owner's Apps Script stores it in
+ * their folder (same as a copied file), then the browser runs the usual steps (read, AI, file,
+ * register). The message sent with it fills the number, subject and deadline the Khoa wrote.
+ */
+const MAX_MANUAL_BYTES = 10 * 1024 * 1024;
+const ManualUpload = z.object({
+  fileName: z.string().min(1).max(300),
+  mimeType: PrivateDocument.shape.mimeType,
+  contentB64: z.string().min(8).max(Math.ceil((MAX_MANUAL_BYTES * 4) / 3) + 8),
+  classification: z.enum(["public", "internal", "confidential"]).default("internal"),
+  note: z.string().max(5000).optional(),
+});
+route("POST", "/api/import/upload", async (c, _p, uid) => {
+  const b = ManualUpload.parse(await readJson(c.req, 14_500_000));
+  const size = Math.floor((b.contentB64.length * 3) / 4) - (b.contentB64.endsWith("==") ? 2 : b.contentB64.endsWith("=") ? 1 : 0);
+  if (size > MAX_MANUAL_BYTES) throw new HttpError(413, "too_large", "Tệp lớn hơn 10 MB: hãy đưa lên Google Drive rồi dán link vào “Quét & ghi sổ”");
+  if (!headOk(b.mimeType, b.contentB64, size)) throw new HttpError(400, "invalid_upload", "Nội dung tệp không khớp định dạng (chỉ nhận PDF, Word, Excel, ảnh PNG/JPG)");
+  const r = await callScript(c, { action: "upload", name: b.fileName, mime: b.mimeType, b64: b.contentB64 });
+  if (r.ok === false) {
+    if (/bad request/.test(String(r.message))) throw new HttpError(409, "script_outdated", "Apps Script là bản cũ, chưa nhận tải lên: bấm “Tạo mã Apps Script”, dán thay mã cũ, Lưu, rồi Deploy → Manage deployments → ✏️ → New version → Deploy.");
+    return json({ ok: false, message: String(r.message ?? "Apps Script không lưu được tệp") });
+  }
+  const docId = String(r.docId ?? "");
+  if (r.duplicate) return json({ ok: true, duplicate: true, docId, message: "Đã có trong EduIntel (cùng nội dung)" });
+  const d = (await c.store.get<PrivateDocument>(COL.privateDocs(uid), docId))?.data;
+  if (!d) throw new HttpError(502, "import_missing", "Apps Script đã lưu tệp nhưng EduIntel chưa ghi nhận được");
+  const fill: Partial<PrivateDocument> = { notes: "Tải lên thủ công (nhận qua Zalo)", sharedBy: null };
+  if (b.classification === "confidential") Object.assign(fill, { classification: "confidential", cloudAiAuthorized: false });
+  else if (d.classification !== "confidential") fill.classification = b.classification;
+  const got: string[] = [];
+  if (b.note?.trim()) {
+    const m = parseShortMessage(b.note, vnDateOf(c.now));
+    fill.notes = `Tin nhắn kèm theo: ${b.note.trim()}`.slice(0, 4000);
+    if (m.number) { fill.number = m.number.slice(0, 100); got.push("số"); }
+    if (m.subject) { fill.subject = m.subject; got.push("trích yếu"); }
+    if (m.deadline) { fill.deadline = m.deadline.date; got.push(`hạn ${m.deadline.date.split("-").reverse().join("/")}`); }
+    const rd = receivedDateFrom(b.note);
+    if (rd) Object.assign(fill, { receivedDate: rd, schoolYear: schoolYearOf(rd) });
+  }
+  const next = { ...d, ...fill, updatedAt: c.now.toISOString() } as PrivateDocument;
+  await c.store.commit([
+    { type: "merge", col: COL.privateDocs(uid), id: d.id, data: { ...fill, updatedAt: next.updatedAt } },
+    ...(fill.deadline ? await deadlineTaskOps(c, uid, next) : []),
+    audit("owner", "doc_manual_upload", d.id, `${b.mimeType} ${size}B ${next.classification}`, c.now),
+  ]);
+  return json({ ok: true, duplicate: false, docId: d.id, message: got.length ? `Đã lưu vào Drive · từ tin nhắn: ${got.join(", ")}` : "Đã lưu vào Drive" });
+});
+
 const StepBody = z.discriminatedUnion("action", [
   z.object({ action: z.literal("copy"), fileId: z.string().regex(/^[A-Za-z0-9_-]{10,100}$/) }),
   z.object({ action: z.literal("analyze"), docId: z.string().regex(/^doc_[a-f0-9]{8,64}$/) }),
   z.object({ action: z.literal("read"), docId: z.string().regex(/^doc_[a-f0-9]{8,64}$/) }),
+  // One Sổ row for a single uploaded file (a scanned message writes its rows in "finish").
+  z.object({ action: z.literal("register"), docId: z.string().regex(/^doc_[a-f0-9]{8,64}$/) }),
   // text: the pasted message, so a file named only "2311.pdf" is classified from its row's subject.
   z.object({ action: z.literal("file"), docId: z.string().regex(/^doc_[a-f0-9]{8,64}$/), text: z.string().max(20_000).optional() }),
 ]);
@@ -1261,6 +1314,21 @@ route("POST", "/api/import/step", async (c, _p, uid) => {
   const d = (await c.store.get<PrivateDocument>(COL.privateDocs(uid), b.docId))?.data;
   if (!d || d.source !== "drive_import") throw new HttpError(404, "not_found");
   if (b.action === "read") return json(await readDocText(c, uid, d));
+  if (b.action === "register") {
+    const fmt = (x: string | null) => (x ? x.split("-").reverse().join("/") : "");
+    const received = d.receivedDate ?? vnDateOf(new Date(d.createdAt));
+    const { kind, rest } = splitDocKind(d.subject ?? d.fileName);
+    const deadline = d.deadline ?? d.extraction?.deadlines.map((x) => x.date).sort()[0] ?? d.textRead?.deadlines.map((x) => x.date).sort()[0] ?? null;
+    const r = await callScript(c, {
+      action: "sheet",
+      tab: `Sổ ${d.schoolYear ?? schoolYearOf(received)}`,
+      columns: [...REGISTER_COLUMNS],
+      rows: [[fmt(received), kind ?? d.textRead?.kind ?? "", d.number ?? "", rest, d.category ?? "", d.topic ?? "", fmt(deadline), d.driveUrl ? { url: d.driveUrl, label: "Mở tệp" } : "", "", "", "Tải lên thủ công"]],
+    });
+    if (r.ok === false) return json({ ok: false, message: `Chưa ghi được Sổ: ${String(r.message ?? "").slice(0, 200)}` });
+    if (typeof r.sheetUrl === "string") await c.store.commit([{ type: "merge", col: COL.secrets(uid), id: "importer", data: { sheetUrl: r.sheetUrl } }]);
+    return json({ ok: true, message: "Đã ghi Sổ công văn" });
+  }
   if (b.action === "analyze") {
     if (d.extraction) return json({ ok: true, group: d.category, topic: d.extraction.topic ?? null, message: "AI đã đọc trước đó" });
     if (((await importerDoc(c)).scanAi ?? "off") === "off") return json({ ok: true, skipped: true, group: null, message: "Không dùng AI khi quét" });

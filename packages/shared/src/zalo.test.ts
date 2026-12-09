@@ -96,3 +96,17 @@ describe("owner's taxonomy: keywords, specificity, custom groups", () => {
     expect(DnuTaxonomy.safeParse({ groups: [g, { id: "x", short: "X", label: "X", topics: [{ ...g.topics[0]!, id: "x1" }] }] }).success).toBe(false);
   });
 });
+
+describe("parseShortMessage: one file sent with a short Zalo message", () => {
+  it("takes the number, the V/v subject and the stated deadline", async () => {
+    const { parseShortMessage } = await import("./zaloMessage");
+    expect(parseShortMessage("Kính gửi quý thầy cô văn bản số 2360 V/v khảo sát định mức lao động (gửi các Trường Đại học). Quý thầy cô thực hiện khảo sát đến ngày 11/12/2026 ạ!", "2026-12-09")).toEqual({
+      number: "2360",
+      subject: "V/v khảo sát định mức lao động (gửi các Trường Đại học)",
+      deadline: { date: "2026-12-11", quote: "Quý thầy cô thực hiện khảo sát đến ngày 11/12/2026 ạ!" },
+    });
+    const m = parseShortMessage("Gửi thầy cô CV 1234/ĐHĐN-ĐT v/v nộp đề thi, hạn 05/01", "2026-12-09");
+    expect(m).toMatchObject({ number: "1234/ĐHĐN-ĐT", subject: "V/v nộp đề thi", deadline: { date: "2027-01-05" } });
+    expect(parseShortMessage("Thầy cô xem file đính kèm ạ", "2026-12-09")).toEqual({ number: null, subject: null, deadline: null });
+  });
+});

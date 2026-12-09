@@ -75,7 +75,7 @@ function setup() {
 
 function doGet() { return out_({ ok: true, message: 'EduIntel: trình quét Drive đang chạy.' }); }
 
-const VERSION = 7;
+const VERSION = 8;
 
 // Thiếu quyền nào (người dùng bỏ tick ở màn hình cấp quyền)? Trả về null nếu đủ.
 function missingScopes_() {
@@ -96,6 +96,7 @@ function doPost(e) {
     if (req.action === 'ping') return out_({ ok: true, version: VERSION, folder: DriveApp.getFolderById(DEST_FOLDER_ID).getName(), worker: api_('/api/import/check', { sourceFileIds: [] }) ? 'ok' : '?' });
     if (req.action === 'list') return out_(list_(req.kind === 'folder' ? 'folder' : 'file', String(req.id || '')));
     if (req.action === 'copy') return out_(copy_(String(req.id || '')));
+    if (req.action === 'upload') return out_(upload_(String(req.name || ''), String(req.mime || ''), String(req.b64 || '')));
     if (req.action === 'file') return out_(file_(String(req.copyId || ''), String(req.group || ''), String(req.year || '')));
     if (req.action === 'ocr') return out_(ocr_(String(req.id || '')));
     if (req.action === 'resend') return out_(resend_(req.items || []));
@@ -170,6 +171,23 @@ function copy_(id) {
   const r = api_('/api/import/file', {
     sourceFileId: f.getId(), driveFileId: copy.getId(), driveUrl: copy.getUrl(), fileName: name, mimeType: mime,
     sizeBytes: bytes.length, sha256: hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes)), sharedBy: sharedBy, contentB64: null,
+  });
+  if (r.duplicate) copy.setTrashed(true);
+  return { ok: true, name: name, docId: r.id, copyId: r.duplicate ? null : copy.getId(), duplicate: !!r.duplicate, group: r.group || null };
+}
+
+// 2b) upload: tệp nhận qua Zalo (không có link Drive) mà bạn tải lên trong EduIntel: lưu vào thư mục
+// của bạn và ghi nhận như một bản sao (chưa gửi AI).
+function upload_(name, mime, b64) {
+  if (!name || !TYPES[mime] || TYPES[mime] === 'pdf' || !b64) return { ok: false, message: 'Định dạng không hỗ trợ: ' + name };
+  const bytes = Utilities.base64Decode(b64);
+  const blob = Utilities.newBlob(bytes, mime, name);
+  const copy = DriveApp.getFolderById(DEST_FOLDER_ID).createFile(blob).setName(name);
+  copy.setDescription('EduIntel · tải lên thủ công');
+  const sha = hex_(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes));
+  const r = api_('/api/import/file', {
+    sourceFileId: 'upload_' + sha.slice(0, 32), driveFileId: copy.getId(), driveUrl: copy.getUrl(), fileName: name, mimeType: mime,
+    sizeBytes: bytes.length, sha256: sha, sharedBy: '', contentB64: null,
   });
   if (r.duplicate) copy.setTrashed(true);
   return { ok: true, name: name, docId: r.id, copyId: r.duplicate ? null : copy.getId(), duplicate: !!r.duplicate, group: r.group || null };
