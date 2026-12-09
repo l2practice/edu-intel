@@ -118,3 +118,38 @@ export function groupWithAttachments<T extends { fileName: string; number: strin
   }
   return out;
 }
+
+export interface ShortMessage {
+  number: string | null;
+  subject: string | null;
+  deadline: { date: string; quote: string } | null;
+}
+
+/**
+ * A one-file message sent with a PDF on Zalo ("Kính gửi quý thầy cô văn bản số 2360 V/v khảo sát …
+ * Quý thầy cô thực hiện khảo sát đến ngày 11/12/2026 ạ!"): the number, the V/v subject and the
+ * deadline the message states. A date with no year is taken in the coming 12 months.
+ */
+export function parseShortMessage(text: string, todayIso: string): ShortMessage {
+  const t = text.replace(/\s+/g, " ").trim();
+  const number = /(?:\bsố|\bCV|công văn|văn bản|thông báo|\bTB|\bQĐ)\s*:?\s*(\d{1,6}(?:\/[\p{L}\d.-]+)*)/iu.exec(t)?.[1] ?? null;
+  const vv = /\bV\/v\b\s*([\s\S]+?)(?:[.!?](?:\s|$)|$)/iu.exec(t);
+  const subject = vv ? `V/v ${vv[1]!.split(/,?\s+(?:hạn|đến hết|đến ngày|trước ngày|chậm nhất)\b/iu)[0]!.trim()}`.slice(0, 500) : null;
+  const DL = /(?:đến hết|đến|trước|chậm nhất|hạn chót|hạn cuối|hạn nộp|hạn)\s+(?:\d{1,2}[hg:]\d{0,2}\s*)?(?:ngày\s*)?(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?/iu;
+  const m = DL.exec(t);
+  let deadline: ShortMessage["deadline"] = null;
+  if (m) {
+    const d = Number(m[1]);
+    const mo = Number(m[2]);
+    let y = m[3] ? Number(m[3]) : Number(todayIso.slice(0, 4));
+    if (y < 100) y += 2000;
+    let iso = `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    if (!m[3] && iso < todayIso) iso = `${y + 1}${iso.slice(4)}`;
+    const ok = mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && !Number.isNaN(Date.parse(iso));
+    if (ok) {
+      const at = m.index;
+      deadline = { date: iso, quote: t.slice(Math.max(0, t.lastIndexOf(".", at) + 1, at - 100), Math.min(t.length, at + m[0].length + 20)).trim().slice(0, 300) };
+    }
+  }
+  return { number, subject, deadline };
+}

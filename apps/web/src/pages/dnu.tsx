@@ -21,7 +21,7 @@ async function sha256File(f: File): Promise<string> {
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-interface UploadState { name: string; progress: number; error: string | null; done: boolean }
+interface UploadState { name: string; progress: number; error: string | null; done: boolean; note?: string }
 
 /** Per-device view choices (tree or table, hide handled documents). */
 function useLocalFlag(key: string, initial: boolean): [boolean, (v: boolean) => void] {
@@ -51,7 +51,12 @@ export function DnuDocsPage() {
   const [filter, setFilter] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
   const drive = q.data?.drive;
-  const canUpload = drive?.state === "connected" || drive?.state === "local_memory";
+  // Files received on Zalo without a Drive link go through the owner's Apps Script (same folder,
+  // OCR, groups and Sổ as scanned files); the Drive OAuth upload stays as the fallback.
+  const impQ = useQuery({ queryKey: ["importer"], queryFn: () => get<ImporterSettings>("/api/import/settings"), enabled: mode !== "demo" });
+  const viaScript = mode !== "demo" && !!impQ.data?.configured;
+  const canUpload = viaScript || drive?.state === "connected" || drive?.state === "local_memory";
+  const [note, setNote] = useState("");
   const tasksQ = useQuery({ queryKey: ["tasks"], queryFn: () => get<{ tasks: { id: string; title: string; dueDate: string | null; status: string; evidenceItemIds: string[] }[] }>("/api/tasks") });
   const driveMsg = sp.get("drive");
 
@@ -86,12 +91,51 @@ export function DnuDocsPage() {
     }
   };
 
+  const uploadViaScript = async (f: File, idx: number, msg: string) => {
+    const set = (p: Partial<UploadState>) => setUploads((u) => u.map((x, i) => (i === idx ? { ...x, ...p } : x)));
+    const step = (body: Record<string, unknown>) => post<StepResult>("/api/import/step", body).catch((e: unknown) => ({ ok: false, message: e instanceof ApiError ? e.message : "Lỗi mạng" }) as StepResult);
+    try {
+      if (f.size > 10 * 1024 * 1024) throw new ApiError(413, "too_large", "Tệp lớn hơn 10 MB: hãy đưa lên Google Drive rồi dán link vào “Quét & ghi sổ”");
+      set({ note: "Đang gửi tệp vào Drive của bạn…", progress: 10 });
+      const contentB64 = await new Promise<string>((res, rej) => {
+        const r = new FileReader();
+        r.onload = () => res(String(r.result).replace(/^data:[^,]*,/, ""));
+        r.onerror = () => rej(new Error("read"));
+        r.readAsDataURL(f);
+      });
+      const up = await post<StepResult>("/api/import/upload", { fileName: f.name, mimeType: f.type, contentB64, classification, note: msg.trim() || undefined });
+      if (!up.ok || !up.docId) throw new ApiError(502, "upload", up.message);
+      if (up.duplicate) { set({ done: true, progress: 100, note: up.message }); return; }
+      const notes = [up.message];
+      const imp = impQ.data;
+      if ((imp?.ocrScan ?? true) && classification !== "confidential") {
+        set({ note: "Đang đọc chữ…", progress: 35 });
+        notes.push((await step({ action: "read", docId: up.docId })).message);
+      }
+      if ((imp?.scanAi ?? "off") !== "off" && classification !== "confidential") {
+        set({ note: "Đang cho AI đọc…", progress: 55 });
+        notes.push((await step({ action: "analyze", docId: up.docId })).message);
+      }
+      set({ note: "Đang xếp thư mục…", progress: 75 });
+      notes.push((await step({ action: "file", docId: up.docId, ...(msg.trim() ? { text: msg.trim() } : {}) })).message);
+      set({ note: "Đang ghi Sổ…", progress: 90 });
+      notes.push((await step({ action: "register", docId: up.docId })).message);
+      set({ done: true, progress: 100, note: notes.filter(Boolean).join(" · ") });
+    } catch (e) {
+      set({ error: e instanceof ApiError ? e.message : "Tải lên thất bại", note: undefined });
+    } finally {
+      void qc.invalidateQueries({ queryKey: ["docs"] });
+      void qc.invalidateQueries({ queryKey: ["tasks"] });
+    }
+  };
+
   const onFiles = (files: FileList | null) => {
     if (!files?.length) return;
     const list = [...files];
     const base = uploads.length;
+    const msg = note;
     setUploads((u) => [...u, ...list.map((f) => ({ name: f.name, progress: 0, error: null, done: false }))]);
-    void list.reduce((p, f, i) => p.then(() => uploadOne(f, base + i)), Promise.resolve());
+    void list.reduce((p, f, i) => p.then(() => (viaScript ? uploadViaScript(f, base + i, msg) : uploadOne(f, base + i))), Promise.resolve()).then(() => { if (viaScript) setNote(""); });
   };
 
   // Sub-tab per group of the owner's taxonomy (?nhom=<id>), linkable and kept on reload.
@@ -173,16 +217,27 @@ export function DnuDocsPage() {
                 </select>
               </label>
               <input ref={fileRef} type="file" multiple accept={ACCEPT} className="sr-only" id="file-input" onChange={(e) => { onFiles(e.target.files); e.target.value = ""; }} />
-              <Button variant="primary" disabled={!canUpload} onClick={() => fileRef.current?.click()}><Upload size={16} aria-hidden /> Chọn tệp (PDF, DOCX, XLSX, ảnh; ≤ 25 MB)</Button>
+              <Button variant="primary" disabled={!canUpload} onClick={() => fileRef.current?.click()}><Upload size={16} aria-hidden /> Chọn tệp (PDF, DOCX, XLSX, ảnh; ≤ {viaScript ? "10" : "25"} MB)</Button>
             </div>
-            {!canUpload && <p className="mt-2 text-xs text-muted">Cần kết nối Google Drive trước khi tải lên.</p>}
-            <p className="mt-2 text-xs text-muted">Sau khi tải lên: mở tệp để nhập/kiểm tra thông tin, bấm “AI trích xuất” (nếu phân loại cho phép), đặt hạn → tự tạo việc cần làm và nhắc hạn.</p>
+            {viaScript && (
+              <label className="mt-3 grid gap-1 text-sm">
+                Tin nhắn kèm theo (không bắt buộc) — dán trước khi chọn tệp
+                <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} maxLength={5000} placeholder="vd: Kính gửi quý thầy cô văn bản số 2360 V/v khảo sát … Quý thầy cô thực hiện khảo sát đến ngày 11/12/2026 ạ!" className="rounded-lg border border-line bg-bg p-2 text-sm" />
+              </label>
+            )}
+            {!canUpload && <p className="mt-2 text-xs text-muted">Cần cài trình quét Drive (Apps Script, mục “Tự động nhập” ở trên) hoặc kết nối Google Drive trước khi tải lên.</p>}
+            <p className="mt-2 text-xs text-muted">
+              {viaScript
+                ? "Dùng cho công văn nhận qua Zalo mà không có link Drive. Tệp được lưu vào thư mục Drive của bạn như khi quét: đọc chữ, xếp vào Năm học → nhóm, ghi Sổ. Từ tin nhắn kèm theo, app lấy số, trích yếu và hạn (tạo việc cần làm)."
+                : "Sau khi tải lên: mở tệp để nhập/kiểm tra thông tin, bấm “AI trích xuất” (nếu phân loại cho phép), đặt hạn → tự tạo việc cần làm và nhắc hạn."}
+            </p>
             {uploads.length > 0 && (
               <ul className="mt-3 grid gap-1 text-sm">
                 {uploads.map((u, i) => (
-                  <li key={i} className="flex items-center gap-2">
+                  <li key={i} className="flex flex-wrap items-center gap-2">
                     <span className="min-w-0 flex-1 truncate">{u.name}</span>
                     {u.error ? <Badge tone="bad">{u.error}</Badge> : u.done ? <Badge tone="ok">Đã lưu</Badge> : <progress value={u.progress} max={100} className="w-32" aria-label={`Tiến độ ${u.name}`} />}
+                    {u.note && <span className="basis-full text-xs text-muted">{u.note}</span>}
                   </li>
                 ))}
               </ul>
@@ -466,6 +521,7 @@ function ImporterCard() {
                 <Button onClick={() => ping.mutate()} disabled={!s?.scriptUrl || ping.isPending}>{ping.isPending ? "Đang kiểm tra…" : "Kiểm tra kết nối"}</Button>
               </form>
               {ping.data?.ok && <p className="mt-1 text-ok">✓ Kết nối được: Apps Script phiên bản {ping.data.version ?? "?"}, thư mục “{ping.data.folder}”, gọi lại EduIntel thành công.</p>}
+              {ping.data?.ok && (ping.data.version ?? 0) < 8 && <p className="mt-1 text-warn">Có bản Apps Script mới (v8: tải tệp nhận qua Zalo lên Drive). Bấm “Tạo mã Apps Script”, dán thay mã cũ, Lưu, rồi Deploy → Manage deployments → ✏️ → New version → Deploy.</p>}
               {ping.data && !ping.data.ok && <p className="mt-1 text-bad">{ping.data.message}</p>}
               {ping.isError && <p className="mt-1 text-bad">{ping.error instanceof ApiError ? ping.error.message : "Lỗi"}</p>}
             </li>

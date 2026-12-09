@@ -898,6 +898,41 @@ describe("Drive importer (owner's Apps Script)", () => {
     expect(((await (await call(store, e, "POST", "/api/import/step", { action: "read", docId: imp.id }, both.f)).json()) as { skipped: boolean }).skipped).toBe(true);
   });
 
+  it("upload: a file received on Zalo goes to Drive through the script; the message fills số, trích yếu and hạn; one Sổ row", async () => {
+    const store = new MemoryStore();
+    await setup(store);
+    const SCRIPT = "https://script.google.com/macros/s/AKfycbxUPLUPLUPLUPLUPLUPLUP12345/exec";
+    await call(store, e, "PUT", "/api/import/settings", { scriptUrl: SCRIPT });
+    const seen: Record<string, unknown>[] = [];
+    const pdf = btoa("%PDF-1.7\n" + "x".repeat(200));
+    const both = mockFetch({
+      [SCRIPT]: async (req) => {
+        const b = (await req.json()) as Record<string, unknown>;
+        seen.push({ ...b, b64: undefined });
+        if (b.action === "upload") {
+          // The script stores the file, then records it in EduIntel like a copied file.
+          const r = (await (await call(store, e, "POST", "/api/import/file", file({ sourceFileId: "upload_abc", fileName: String(b.name), contentB64: null, sha256: "7".repeat(64) }), undefined, bearer())).json()) as { id: string };
+          return new Response(JSON.stringify({ ok: true, docId: r.id, copyId: "COPY123456789", duplicate: false }));
+        }
+        return new Response(JSON.stringify({ ok: true, moved: true, sheetUrl: "https://docs.google.com/spreadsheets/d/S/edit", added: 1 }));
+      },
+    });
+    const note = "Kính gửi quý thầy cô văn bản số 2360 V/v khảo sát định mức lao động phù hợp cho giáo viên dạy ngoại ngữ. Quý thầy cô thực hiện khảo sát đến ngày 11/12/2026 ạ!";
+    const up = (await (await call(store, e, "POST", "/api/import/upload", { fileName: "2360 Vv khảo sát.pdf", mimeType: "application/pdf", contentB64: pdf, note }, both.f)).json()) as { ok: boolean; docId: string; message: string };
+    expect(up).toMatchObject({ ok: true });
+    expect(up.message).toMatch(/số, trích yếu, hạn 11\/12\/2026/);
+    const d = (await store.get<PrivateDocument>(COL.privateDocs("owner-1"), up.docId))!.data;
+    expect(d).toMatchObject({ number: "2360", subject: expect.stringMatching(/^V\/v khảo sát định mức/), deadline: "2026-12-11" });
+    expect((await store.get<{ status: string; dueDate: string }>(COL.tasks("owner-1"), `task_doc_${d.id}`))!.data).toMatchObject({ status: "todo", dueDate: "2026-12-11" });
+    await call(store, e, "POST", "/api/import/step", { action: "register", docId: up.docId }, both.f);
+    const sheet = seen.at(-1) as { action: string; rows: unknown[][] };
+    expect(sheet.action).toBe("sheet");
+    expect(sheet.rows[0]!.slice(2, 4)).toEqual(["2360", "V/v khảo sát định mức lao động phù hợp cho giáo viên dạy ngoại ngữ"]);
+    expect(sheet.rows[0]![6]).toBe("11/12/2026");
+    // A file whose bytes are not what it claims is refused before reaching Drive.
+    await expect(call(store, e, "POST", "/api/import/upload", { fileName: "x.pdf", mimeType: "application/pdf", contentB64: btoa("not a pdf at all") }, both.f)).rejects.toMatchObject({ status: 400 });
+  });
+
   it("finish: documents imported earlier (and their 'kèm' files) take group, number and subject from the message", async () => {
     const store = new MemoryStore();
     await setup(store);
