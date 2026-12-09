@@ -1,4 +1,4 @@
-import { formatVnDateTime, geminiRelayScript, isOwnSource, relativeVi, type Source, type SourceCheck, type SourceState, SYNC_STATE_LABEL, type SyncStatus } from "@eduintel/shared";
+import { foldVi, formatVnDateTime, geminiRelayScript, isOwnSource, relativeVi, type Source, type SourceCheck, type SourceState, SYNC_STATE_LABEL, type SyncStatus } from "@eduintel/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, PlayCircle, Power, Save, Search, Trash2, X } from "lucide-react";
 import { useState } from "react";
@@ -13,12 +13,56 @@ const useSources = () => useQuery({ queryKey: ["sources"], queryFn: () => get<{ 
 const VER_TONE: Record<string, "ok" | "neutral" | "bad" | "warn"> = { verified: "ok", candidate: "neutral", failing: "bad", blocked: "bad", disabled: "neutral" };
 const VER_LABEL: Record<string, string> = { verified: "Đã xác minh", candidate: "Ứng viên", failing: "Đang lỗi", blocked: "Bị chặn", disabled: "Tắt" };
 
+/** Search sources by name, URL, region or type; accents optional ("can tho" finds "Cần Thơ"). */
+const matchSource = (s: SourceRow, q: string) => !q.trim() || foldVi(`${s.name} ${s.url} ${s.region} ${s.type} ${s.trustTier}`).includes(foldVi(q.trim()));
+
+type SortKey = "default" | "name" | "name_desc" | "latest" | "status" | "region" | "type" | "success" | "errors";
+const SORT_LABEL: Record<SortKey, string> = { default: "Mặc định", name: "Tên A → Z", name_desc: "Tên Z → A", latest: "Cập nhật mới nhất", status: "Lỗi lên trước", region: "Theo vùng", type: "Theo loại", success: "Lâu chưa cập nhật lên trước", errors: "Nhiều lỗi liên tiếp lên trước" };
+const VER_RANK: Record<string, number> = { failing: 0, blocked: 1, candidate: 2, verified: 3, disabled: 4 };
+const SYNC_RANK: Record<string, number> = { failed: 0, never_synced: 1, stale: 2, partial: 3, fresh: 4 };
+const byName = (a: SourceRow, b: SourceRow) => a.name.localeCompare(b.name, "vi");
+function sortSources(xs: SourceRow[], key: SortKey): SourceRow[] {
+  const cmp: Record<SortKey, ((a: SourceRow, b: SourceRow) => number) | null> = {
+    default: null,
+    name: byName,
+    name_desc: (a, b) => byName(b, a),
+    latest: (a, b) => (b.state?.lastSuccessAt ?? "").localeCompare(a.state?.lastSuccessAt ?? "") || byName(a, b),
+    status: (a, b) => Number(!a.enabled) - Number(!b.enabled) || (SYNC_RANK[a.sync.state] ?? 9) - (SYNC_RANK[b.sync.state] ?? 9) || (VER_RANK[a.verification] ?? 9) - (VER_RANK[b.verification] ?? 9) || byName(a, b),
+    region: (a, b) => a.region.localeCompare(b.region) || byName(a, b),
+    type: (a, b) => a.type.localeCompare(b.type) || byName(a, b),
+    success: (a, b) => (a.state?.lastSuccessAt ?? "").localeCompare(b.state?.lastSuccessAt ?? "") || byName(a, b),
+    errors: (a, b) => (b.state?.consecutiveErrors ?? 0) - (a.state?.consecutiveErrors ?? 0) || byName(a, b),
+  };
+  const c = cmp[key];
+  return c ? [...xs].sort(c) : xs;
+}
+
+function SourceSearch({ value, onChange, sort, onSort, sorts, shown, total }: { value: string; onChange: (v: string) => void; sort: SortKey; onSort: (k: SortKey) => void; sorts: SortKey[]; shown: number; total: number }) {
+  return (
+    <div className="mb-3 flex flex-wrap items-center gap-2">
+      <label className="relative min-w-[14rem] flex-1 md:max-w-md">
+        <span className="sr-only">Tìm nguồn</span>
+        <Search size={16} aria-hidden className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+        <input type="search" value={value} onChange={(e) => onChange(e.target.value)} placeholder="Tìm nguồn: tên, tên miền, vùng…" className="h-10 w-full rounded-lg border border-line bg-bg pl-9 pr-3 text-sm" />
+      </label>
+      <label className="flex items-center gap-2 text-xs text-muted">Sắp xếp
+        <select aria-label="Sắp xếp nguồn" value={sort} onChange={(e) => onSort(e.target.value as SortKey)} className="h-10 rounded-lg border border-line bg-bg px-2 text-sm text-ink">
+          {sorts.map((k) => <option key={k} value={k}>{SORT_LABEL[k]}</option>)}
+        </select>
+      </label>
+      {value.trim() && <span className="text-xs text-muted">{shown}/{total} nguồn</span>}
+    </div>
+  );
+}
+
 // ───────────────────────── Source management ─────────────────────────
 
 export function SourcesPage() {
   const q = useSources();
   const qc = useQueryClient();
   const [edit, setEdit] = useState<string | null>(null);
+  const [find, setFind] = useState("");
+  const [sort, setSort] = useState<SortKey>("default");
   const [adding, setAdding] = useState(false);
   const seed = useMutation({ mutationFn: () => post<{ created: number }>("/api/sources/seed"), onSuccess: () => qc.invalidateQueries() });
   const toggle = useMutation({ mutationFn: (s: SourceRow) => patch(`/api/sources/${s.id}`, { enabled: !s.enabled }), onSuccess: () => qc.invalidateQueries({ queryKey: ["sources"] }) });
@@ -42,7 +86,8 @@ export function SourcesPage() {
         <EmptyState title="Chưa có nguồn">Bấm “Nạp danh mục ứng viên” để thêm các nguồn gợi ý (chưa được xác minh).</EmptyState>
       ) : (
         <div className="grid gap-2">
-          {q.data!.sources.map((s) => edit === s.id ? <SourceEditor key={s.id} s={s} onDone={() => setEdit(null)} /> : (
+          <SourceSearch value={find} onChange={setFind} sort={sort} onSort={setSort} sorts={["default", "name", "name_desc", "latest", "status", "region", "type"]} shown={q.data!.sources.filter((s) => matchSource(s, find)).length} total={q.data!.sources.length} />
+          {sortSources(q.data!.sources.filter((s) => matchSource(s, find) || edit === s.id), sort).map((s) => edit === s.id ? <SourceEditor key={s.id} s={s} onDone={() => setEdit(null)} /> : (
             <Card key={s.id} as="article" className="p-3">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-semibold">{s.name}</h2>
@@ -178,6 +223,8 @@ export function SourceHealthPage() {
   const qc = useQueryClient();
   const now = appNow();
   const [checks, setChecks] = useState<string | null>(null);
+  const [find, setFind] = useState("");
+  const [sort, setSort] = useState<SortKey>("default");
   const test = useMutation({ mutationFn: (id: string) => post<{ ok: boolean; message?: string; check?: SourceCheck }>(`/api/sources/${id}/test`), onSettled: () => qc.invalidateQueries() });
   // Sources without a reader yet are listed apart, not counted as errors.
   const enabled = q.data?.sources.filter((s) => s.enabled && s.adapterSupported) ?? [];
@@ -193,6 +240,7 @@ export function SourceHealthPage() {
             <StatTile label="Cũ / một phần" value={enabled.filter((s) => s.sync.state === "stale" || s.sync.state === "partial").length} tone="warn" />
             <StatTile label="Lỗi / chưa chạy" value={enabled.filter((s) => s.sync.state === "failed" || s.sync.state === "never_synced").length} tone="bad" />
           </div>
+          <SourceSearch value={find} onChange={setFind} sort={sort} onSort={setSort} sorts={["default", "name", "name_desc", "latest", "success", "status", "errors", "region"]} shown={enabled.filter((s) => matchSource(s, find)).length} total={enabled.length} />
           {noReader.length > 0 && <p className="mb-2 text-xs text-muted">Không tính {noReader.length} nguồn chưa có bộ đọc: {noReader.map((s) => s.name).join("; ")}.</p>}
           <div className="overflow-x-auto rounded-xl border border-line bg-card">
             <table className="w-full min-w-[880px] text-sm">
@@ -200,7 +248,7 @@ export function SourceHealthPage() {
                 <tr><th className="px-3 py-2">Nguồn</th><th>Trạng thái</th><th>Thành công gần nhất</th><th>Lần thử gần nhất</th><th>Kế tiếp</th><th>Lỗi liên tiếp</th><th>Lần gần nhất</th><th /></tr>
               </thead>
               <tbody>
-                {enabled.map((s) => (
+                {sortSources(enabled.filter((s) => matchSource(s, find)), sort).map((s) => (
                   <tr key={s.id} className="border-t border-line align-top">
                     <td className="px-3 py-2"><div className="font-medium">{s.name}</div><Badge tone={VER_TONE[s.verification]}>{VER_LABEL[s.verification]}</Badge></td>
                     <td className="py-2"><Badge tone={s.sync.state === "fresh" ? "ok" : s.sync.state === "failed" ? "bad" : s.sync.state === "never_synced" ? "neutral" : "warn"}>{SYNC_STATE_LABEL[s.sync.state]}</Badge></td>
