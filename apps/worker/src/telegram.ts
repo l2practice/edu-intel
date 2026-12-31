@@ -4,6 +4,7 @@ import {
   type AgendaEvent,
   anchorFor,
   buildStats,
+  dataAnswerTelegram,
   deadlinesMessage,
   HELP_MESSAGE,
   type Item,
@@ -22,6 +23,7 @@ import {
   vnMidnightUtc,
   vnParts,
 } from "@eduintel/shared";
+import { aiAnswerTelegram, ask } from "./assistant";
 import { hmacSign } from "./crypto";
 import type { Env } from "./env";
 import { loadSources } from "./scheduler";
@@ -164,8 +166,12 @@ export async function handleUpdate(store: DocStore, env: Env, update: unknown, n
     case "help":
     case "trogiup":
       return reply(HELP_MESSAGE);
-    default:
-      return reply(`Hiện bot hiểu các lệnh sau (hỏi đáp tự do sẽ có ở bước tiếp theo):\n\n${HELP_MESSAGE}`);
+    default: {
+      if (cmd !== null) return reply(`Không có lệnh /${cmd}.\n\n${HELP_MESSAGE}`);
+      if (arg.length < 3) return reply(HELP_MESSAGE);
+      const r = await ask(store, env, now, arg, fetchImpl);
+      return reply(r.mode === "data" ? dataAnswerTelegram(r.data, today, env.APP_URL ?? null) : aiAnswerTelegram(r));
+    }
   }
 }
 

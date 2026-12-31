@@ -126,6 +126,8 @@ export const HELP_MESSAGE = [
   "/tuan — tổng hợp tuần này",
   "/thang — tổng hợp tháng này",
   "",
+  "Hoặc hỏi tự nhiên, ví dụ: “tuần này có hạn gì?”, “công văn 123/TB-ĐHĐN về gì?”, “tháng này phòng Đào tạo gửi gì?”, “công văn nào chưa xử lý?”, “quy định mới về chuẩn giảng viên là gì?”.",
+  "",
   "Mỗi sáng 07:00 bot gửi lịch trong ngày; nhắc hạn được gửi từ 07:00 đến 21:00.",
 ].join("\n");
 

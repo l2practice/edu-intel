@@ -25,3 +25,4 @@ export * from "./adminDoc";
 export * from "./discover";
 export * from "./stats";
 export * from "./telegram";
+export * from "./qa";

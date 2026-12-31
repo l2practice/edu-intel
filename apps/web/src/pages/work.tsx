@@ -1,4 +1,4 @@
-import { formatDateOnly, formatVnDateTime, type Item, type Notification, relativeVi, type Source, type SourceState, type Task } from "@eduintel/shared";
+import { diffDays, formatDateOnly, formatVnDateTime, type Item, type Notification, relativeVi, type Source, type SourceState, type Task, vnDateOf } from "@eduintel/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bot, Check, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
@@ -245,51 +245,119 @@ export function NotificationsPage() {
 
 // ───────────────────────── Assistant ─────────────────────────
 
-interface AssistantResp {
-  mode: "ai" | "retrieval_only";
-  reason?: string;
-  retrieved: { itemId: string; title: string; url: string }[];
-  answer: null | { answer: { text: string; evidence: { sourceId: string; quote: string }[] }[]; inference: string | null; insufficientEvidence: boolean };
-  droppedUnverifiedClaims?: number;
+interface QaRow { id: string; docId: string | null; number: string | null; title: string; issuer: string | null; receivedDate: string | null; dueDate: string | null; done: boolean | null; url: string | null; confidential: boolean; summary: string[] }
+type AssistantResp =
+  | { mode: "data"; data: { kind: string; heading: string; rows: QaRow[]; total: number; empty: string } }
+  | {
+      mode: "ai" | "retrieval_only";
+      reason?: string;
+      retrieved: { itemId: string; title: string; url: string; kind: "item" | "dnu" }[];
+      answer: null | { answer: { text: string; evidence: { sourceId: string; quote: string }[] }[]; inference: string | null; insufficientEvidence: boolean };
+      droppedUnverifiedClaims?: number;
+    };
+interface Turn { id: number; question: string; resp: AssistantResp | null; error: unknown }
+
+const EXAMPLES = ["Tuần này có hạn gì?", "Công văn nào chưa xử lý?", "Tháng này nhận bao nhiêu công văn?", "Quy định mới về chuẩn đầu ra ngoại ngữ là gì?"];
+const dmy = (d: string) => d.split("-").reverse().join("/");
+
+function DataReply({ d }: { d: Extract<AssistantResp, { mode: "data" }>["data"] }) {
+  const today = vnDateOf(appNow());
+  return (
+    <div>
+      <div className="mb-1 flex items-center gap-2"><b className="text-navy">{d.heading}</b>{d.kind !== "count" && <Badge>{d.total}</Badge>}<Badge tone="info">Từ dữ liệu đã lưu — không dùng AI</Badge></div>
+      {d.rows.length === 0 ? <p className="text-sm text-muted">{d.empty}</p> : (
+        <ul className="divide-y divide-line text-sm">
+          {d.rows.slice(0, 30).map((r) => {
+            const left = r.dueDate ? diffDays(today, r.dueDate) : null;
+            return (
+              <li key={r.id} className="py-2">
+                <div className="flex flex-wrap items-baseline gap-x-2">
+                  {r.number && <b className="tabular">{r.number}</b>}
+                  {r.url ? <a className="text-brand hover:underline" href={r.url} target="_blank" rel="noreferrer">{r.title}</a> : <span>{r.title}</span>}
+                  {r.confidential && <Badge tone="bad">Mật</Badge>}
+                  {r.done && <Badge tone="ok">Đã xử lý</Badge>}
+                </div>
+                <div className="text-xs text-muted">
+                  {[r.issuer, r.receivedDate && `nhận ${dmy(r.receivedDate)}`, r.dueDate && `hạn ${dmy(r.dueDate)} (${left! < 0 ? `trễ ${-left!} ngày` : left === 0 ? "hôm nay" : `còn ${left} ngày`})`].filter(Boolean).join(" · ")}
+                </div>
+                {d.kind === "lookup" && r.summary.length > 0 && <ul className="mt-1 list-disc pl-5 text-xs">{r.summary.map((x, i) => <li key={i}>{x}</li>)}</ul>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {d.rows.length > 30 && <p className="mt-1 text-xs text-muted">… và {d.rows.length - 30} mục nữa — xem đủ ở trang Công văn DNU.</p>}
+    </div>
+  );
+}
+
+function AiReply({ r, onOpen }: { r: Exclude<AssistantResp, { mode: "data" }>; onOpen: (id: string) => void }) {
+  const byId = new Map(r.retrieved.map((x) => [x.itemId, x]));
+  const open = (id: string) => {
+    const x = byId.get(id);
+    if (x?.kind === "dnu") window.open(x.url, "_blank", "noopener");
+    else onOpen(id);
+  };
+  return (
+    <div className="grid gap-2 text-sm">
+      {r.mode === "retrieval_only" && <div className="rounded-lg bg-warn-bg px-3 py-2 text-warn">Chỉ trả kết quả tìm kiếm: {r.reason}</div>}
+      {r.answer && (r.answer.answer.length ? (
+        <ul className="grid gap-2">
+          {r.answer.answer.map((a, i) => <li key={i}>{a.text}<div className="text-xs italic text-muted">“{a.evidence[0]?.quote}” — <button type="button" className="text-brand hover:underline" onClick={() => open(a.evidence[0]!.sourceId)}>nguồn</button></div></li>)}
+        </ul>
+      ) : <p className="text-muted">Không đủ căn cứ trong các nguồn đã thu thập để trả lời.</p>)}
+      {r.answer?.inference && <div className="rounded-lg border border-dashed border-line p-2"><b>Suy luận (ngoài nguồn, cần tự kiểm tra):</b> {r.answer.inference}</div>}
+      {!!r.droppedUnverifiedClaims && <p className="text-xs text-muted">Đã lược bỏ {r.droppedUnverifiedClaims} ý có trích dẫn không khớp nguồn.</p>}
+      <div>
+        <div className="text-xs font-semibold text-muted">Tài liệu tìm thấy ({r.retrieved.length})</div>
+        {r.retrieved.length ? <ul className="grid gap-0.5">{r.retrieved.map((d) => <li key={d.itemId}><button type="button" className="text-left hover:underline" onClick={() => open(d.itemId)}>{d.kind === "dnu" ? "📄 " : ""}{d.title}</button></li>)}</ul> : <p className="text-muted">Không có tài liệu khớp từ khoá.</p>}
+      </div>
+    </div>
+  );
 }
 
 export function AssistantPage() {
   const [question, setQuestion] = useState("");
   const [sel, setSel] = useState<string | null>(null);
-  const ask = useMutation({ mutationFn: (qq: string) => post<AssistantResp>("/api/assistant", { question: qq }) });
-  const r = ask.data;
+  const [turns, setTurns] = useState<Turn[]>([]);
+  const ask = useMutation({
+    mutationFn: (t: Turn) => post<AssistantResp>("/api/assistant", { question: t.question }),
+    onSuccess: (resp, t) => setTurns((xs) => xs.map((x) => (x.id === t.id ? { ...x, resp } : x))),
+    onError: (error, t) => setTurns((xs) => xs.map((x) => (x.id === t.id ? { ...x, error } : x))),
+  });
+  const send = (qq: string) => {
+    const q = qq.trim();
+    if (q.length < 3 || ask.isPending) return;
+    const t: Turn = { id: Date.now(), question: q, resp: null, error: null };
+    setTurns((xs) => [t, ...xs].slice(0, 20));
+    setQuestion("");
+    ask.mutate(t);
+  };
   return (
     <>
-      <PageHeader title="Trợ lý AI" subtitle="Trả lời chỉ dựa trên các văn bản/tin công khai đã thu thập (tìm theo từ khoá). Mỗi ý có trích dẫn; phần suy luận được tách riêng. Tài liệu DNU riêng tư không bao giờ được gửi tới AI ở đây." scope="glance" />
+      <PageHeader title="Trợ lý AI" subtitle="Hỏi về hạn, công văn, số liệu: trả lời ngay từ dữ liệu đã lưu, không dùng AI. Câu hỏi cần giải thích mới gọi AI, chỉ trên tin/văn bản công khai và công văn đã cho phép; công văn Mật không bao giờ gửi tới AI. Cũng hỏi được qua bot Telegram." scope="glance" />
       <Card>
-        <form className="grid gap-2" onSubmit={(e) => { e.preventDefault(); if (question.trim().length >= 3) ask.mutate(question.trim()); }}>
+        <form className="grid gap-2" onSubmit={(e) => { e.preventDefault(); send(question); }}>
           <label htmlFor="ask" className="text-sm font-medium">Câu hỏi</label>
-          <textarea id="ask" rows={3} value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="VD: Thông tư nào quy định chuẩn cơ sở giáo dục đại học và có hiệu lực khi nào?" className="rounded-lg border border-line bg-bg p-3 text-sm outline-none focus:border-brand" />
-          <div><Button type="submit" variant="primary" disabled={ask.isPending}><Bot size={16} aria-hidden /> {ask.isPending ? "Đang tìm…" : "Hỏi"}</Button></div>
+          <textarea id="ask" rows={2} value={question} onChange={(e) => setQuestion(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(question); } }} placeholder="VD: Tuần này có hạn gì? · Công văn 123/TB-ĐHĐN về gì? · Thông tư nào quy định chuẩn giảng viên?" className="rounded-lg border border-line bg-bg p-3 text-sm outline-none focus:border-brand" />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="submit" variant="primary" disabled={ask.isPending}><Bot size={16} aria-hidden /> {ask.isPending ? "Đang tìm…" : "Hỏi"}</Button>
+            {EXAMPLES.map((x) => <button key={x} type="button" className="rounded-full border border-line px-3 py-1 text-xs text-muted hover:border-brand hover:text-brand" onClick={() => send(x)}>{x}</button>)}
+          </div>
         </form>
       </Card>
-      {ask.isError && <div className="mt-3"><ErrorState error={ask.error} /></div>}
-      {r && (
+      {turns.length > 0 && (
         <div className={cx("mt-4 grid gap-4", sel && "lg:grid-cols-[minmax(0,1fr)_minmax(380px,460px)]")}>
-          <div className="grid content-start gap-3">
-            {r.mode === "retrieval_only" && <div className="rounded-lg bg-warn-bg px-3 py-2 text-sm text-warn">Chỉ trả kết quả tìm kiếm: {r.reason}</div>}
-            {r.answer && (
-              <Card>
-                <h2 className="mb-2 font-semibold text-navy">Trả lời (có căn cứ)</h2>
-                {r.answer.answer.length ? (
-                  <ul className="grid gap-2 text-sm">
-                    {r.answer.answer.map((a, i) => <li key={i}>{a.text}<div className="text-xs italic text-muted">“{a.evidence[0]?.quote}” — <button type="button" className="text-brand hover:underline" onClick={() => setSel(a.evidence[0]!.sourceId)}>nguồn</button></div></li>)}
-                  </ul>
-                ) : <p className="text-sm text-muted">Không đủ căn cứ trong các nguồn đã thu thập để trả lời.</p>}
-                {r.answer.inference && <div className="mt-3 rounded-lg border border-dashed border-line p-2 text-sm"><b>Suy luận (ngoài nguồn, cần tự kiểm tra):</b> {r.answer.inference}</div>}
-                {!!r.droppedUnverifiedClaims && <p className="mt-2 text-xs text-muted">Đã lược bỏ {r.droppedUnverifiedClaims} ý có trích dẫn không khớp nguồn.</p>}
-              </Card>
-            )}
-            <Card>
-              <h2 className="mb-2 text-sm font-semibold text-navy">Tài liệu tìm thấy ({r.retrieved.length})</h2>
-              {r.retrieved.length ? <ul className="grid gap-1 text-sm">{r.retrieved.map((d) => <li key={d.itemId}><button type="button" className="text-left hover:underline" onClick={() => setSel(d.itemId)}>{d.title}</button></li>)}</ul> : <p className="text-sm text-muted">Không có tài liệu khớp từ khoá.</p>}
-            </Card>
-          </div>
+          <ol className="grid content-start gap-3" aria-label="Hỏi đáp">
+            {turns.map((t) => (
+              <li key={t.id}>
+                <Card>
+                  <p className="mb-2 font-semibold text-navy">❓ {t.question}</p>
+                  {t.error ? <ErrorState error={t.error} /> : !t.resp ? <Skeleton lines={2} /> : t.resp.mode === "data" ? <DataReply d={t.resp.data} /> : <AiReply r={t.resp} onOpen={setSel} />}
+                </Card>
+              </li>
+            ))}
+          </ol>
           {sel && <ItemDetail id={sel} onClose={() => setSel(null)} />}
         </div>
       )}

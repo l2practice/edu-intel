@@ -268,3 +268,14 @@ test("Tổng hợp counts the demo data; Telegram card explains setup instead of
   await expect(page.getByText("TELEGRAM_BOT_TOKEN")).toBeVisible();
   await expect(page.getByRole("button", { name: "Kết nối Telegram" })).toHaveCount(0);
 });
+
+test("Trợ lý: records questions are answered without AI; open questions say AI is off in demo", async ({ page }) => {
+  await enterDemo(page);
+  await page.evaluate(() => { history.pushState({}, "", `${location.pathname.replace(/\/[^/]*$/, "")}/tro-ly`); dispatchEvent(new PopStateEvent("popstate")); });
+  await page.getByRole("button", { name: "Công văn nào chưa xử lý?" }).click();
+  await expect(page.getByText("Từ dữ liệu đã lưu — không dùng AI")).toBeVisible();
+  await page.getByLabel("Câu hỏi").fill("Chuẩn đầu ra ngoại ngữ cho sinh viên sư phạm là gì?");
+  await page.getByLabel("Câu hỏi").press("Enter");
+  await expect(page.getByText(/Chỉ trả kết quả tìm kiếm/)).toBeVisible();
+  await expect(page.getByText("❓", { exact: false })).toHaveCount(2);
+});

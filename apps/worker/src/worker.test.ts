@@ -1273,3 +1273,61 @@ describe("Telegram: link with a one-time code, owner-only bot, morning message a
     expect(s.docs.byGroup[0]!.key).toBe("Đào tạo");
   });
 });
+
+describe("Hỏi đáp: records answered without AI; AI only over allowed sources", () => {
+  const seed = async (store: MemoryStore) => {
+    const d = (id: string, subject: string, classification: string, over: Record<string, unknown> = {}) => ({ type: "set" as const, col: COL.privateDocs("owner-1"), id, data: { id, uid: "owner-1", fileName: `${id}.pdf`, subject, number: null, issuer: "Phòng Đào tạo", unit: null, category: null, topic: null, textRead: null, extraction: null, receivedDate: "2026-11-27", createdAt: "2026-11-27T03:00:00Z", deadline: null, done: false, archived: false, driveUrl: `https://drive.example/${id}`, classification, cloudAiAuthorized: false, ...over } });
+    await store.commit([
+      d("pub", "Kế hoạch bồi dưỡng chuẩn giảng viên tiếng Anh", "public", { number: "12/KH-ĐHĐN" }),
+      d("sec", "Đề thi chuẩn giảng viên tiếng Anh", "confidential", { number: "13/CV-ĐHĐN" }),
+      { type: "set", col: COL.tasks("owner-1"), id: "t1", data: { v: 1, id: "t1", uid: "owner-1", title: "Nộp đề cương", notes: null, dueDate: "2026-11-30", priority: "high", status: "todo", snoozedUntil: null, evidenceItemIds: [], origin: "owner", createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() } },
+    ]);
+  };
+
+  it("deadline and number questions are answered from the records, with no AI call", async () => {
+    const store = new MemoryStore();
+    await seed(store);
+    const { f, calls } = mockFetch({});
+    const e = env({ GEMINI_ENABLED: "true", GEMINI_API_KEY: "k" });
+    const r1 = (await (await call(store, e, "POST", "/api/assistant", { question: "Sắp tới có hạn gì?" }, f)).json()) as { mode: string; data: { rows: { id: string }[] } };
+    expect(r1.mode).toBe("data");
+    expect(r1.data.rows.map((r) => r.id)).toEqual(["t1"]);
+    const r2 = (await (await call(store, e, "POST", "/api/assistant", { question: "Công văn 12/KH-ĐHĐN về gì?" }, f)).json()) as { mode: string; data: { rows: { id: string }[] } };
+    expect(r2.data.rows.map((r) => r.id)).toEqual(["pub"]);
+    expect(calls.length).toBe(0);
+  });
+
+  it("an open question goes to the AI with the public document only — never the Mật one", async () => {
+    const store = new MemoryStore();
+    await seed(store);
+    let prompt = "";
+    const { f } = mockFetch({
+      "https://generativelanguage.googleapis.com/": async (req) => {
+        prompt = await req.text();
+        return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ answer: [{ text: "Có kế hoạch bồi dưỡng", evidence: [{ sourceId: "dnu_pub", quote: "Kế hoạch bồi dưỡng chuẩn giảng viên tiếng Anh" }] }], inference: null, insufficientEvidence: false }) }] } }] });
+      },
+    });
+    const e = env({ GEMINI_ENABLED: "true", GEMINI_API_KEY: "k" });
+    const r = (await (await call(store, e, "POST", "/api/assistant", { question: "Chuẩn giảng viên tiếng Anh là gì?" }, f)).json()) as { mode: string; answer: { answer: unknown[] }; retrieved: { itemId: string; kind: string }[] };
+    expect(r.mode).toBe("ai");
+    expect(r.answer.answer.length).toBe(1);
+    expect(r.retrieved).toEqual([expect.objectContaining({ itemId: "dnu_pub", kind: "dnu" })]);
+    expect(prompt).toContain("Kế hoạch bồi dưỡng");
+    expect(prompt).not.toContain("Đề thi");
+  });
+
+  it("Telegram: a free-text question gets the same answer", async () => {
+    const store = new MemoryStore();
+    await seed(store);
+    const sent: string[] = [];
+    const { f } = mockFetch({ "https://api.telegram.org/": async (req) => (sent.push(((await req.json()) as { text: string }).text), Response.json({ ok: true, result: {} })) });
+    const e = env({ TELEGRAM_BOT_TOKEN: "123:ABC" });
+    await store.commit([{ type: "set", col: COL.secrets("owner-1"), id: "telegram", data: { chatId: "777" } }]);
+    const { handleUpdate } = await import("./telegram");
+    await handleUpdate(store, e, { message: { chat: { id: 777, type: "private" }, text: "tháng này nhận bao nhiêu công văn?" } }, NOW, f);
+    expect(sent.at(-1)).toContain("Số công văn tháng này: 2");
+    expect(sent.at(-1)).toContain("Kế hoạch bồi dưỡng");
+    expect(sent.at(-1)).toContain("🔒 Công văn Mật");
+    expect(sent.at(-1)).not.toContain("Đề thi");
+  });
+});
