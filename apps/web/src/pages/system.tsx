@@ -571,12 +571,13 @@ export function SettingsPage() {
   );
 }
 
-interface TgStatus { configured: boolean; linked: boolean; linkedAt: string | null; botUsername: string | null; lastDailyDate: string | null; lastError: string | null }
+interface TgStatus { configured: boolean; linked: boolean; linkedAt: string | null; botUsername: string | null; lastDailyDate: string | null; lastError: string | null; mode: "webhook" | "polling" | null }
 
 function TelegramCard() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["telegram"], queryFn: () => get<TgStatus>("/api/telegram/status") });
-  const link = useMutation({ mutationFn: () => post<{ deepLink: string; code: string; expiresAt: string; botUsername: string }>("/api/telegram/link"), onSuccess: () => qc.invalidateQueries({ queryKey: ["telegram"] }) });
+  const link = useMutation({ mutationFn: () => post<{ deepLink: string; code: string; expiresAt: string; botUsername: string; mode: "webhook" | "polling" }>("/api/telegram/link"), onSuccess: () => qc.invalidateQueries({ queryKey: ["telegram"] }) });
+  const poll = useMutation({ mutationFn: () => post<{ linked: boolean }>("/api/telegram/poll"), onSettled: () => qc.invalidateQueries({ queryKey: ["telegram"] }) });
   const unlink = useMutation({ mutationFn: () => del("/api/telegram/link"), onSuccess: () => { link.reset(); void qc.invalidateQueries({ queryKey: ["telegram"] }); } });
   const test = useMutation({ mutationFn: () => post("/api/telegram/test") });
   const t = q.data;
@@ -600,6 +601,7 @@ function TelegramCard() {
       ) : t && t.linked ? (
         <div className="mt-2 space-y-2 text-sm">
           <p><Badge tone="ok">Đã kết nối</Badge> {t.botUsername ? <>với <b>@{t.botUsername}</b></> : null}{t.linkedAt ? ` · từ ${formatVnDateTime(t.linkedAt)}` : ""}{t.lastDailyDate ? ` · lịch sáng gần nhất ${t.lastDailyDate.split("-").reverse().join("/")}` : ""}</p>
+          {t.mode === "polling" && <p className="text-muted">Telegram không gọi tới được Worker, nên Worker tự lấy tin nhắn mỗi 10 phút: nhắc hạn vẫn đúng giờ, nhưng bot trả lời lệnh chậm tối đa ~10 phút.</p>}
           {t.lastError && <p className="text-bad">Lần gửi gần nhất lỗi: {t.lastError}</p>}
           <div className="flex flex-wrap gap-2">
             <Button onClick={() => test.mutate()} disabled={test.isPending}>Gửi tin thử</Button>
@@ -616,7 +618,8 @@ function TelegramCard() {
             <div className="rounded-lg border border-line bg-bg p-3">
               <p>Mở liên kết dưới đây trên điện thoại hoặc máy có Telegram rồi bấm <b>Start</b> (hiệu lực 15 phút, dùng một lần):</p>
               <a className="mt-1 inline-block break-all font-semibold text-brand" href={link.data.deepLink} target="_blank" rel="noreferrer">{link.data.deepLink}</a>
-              <p className="mt-1 text-muted">Hoặc gửi cho @{link.data.botUsername}: <code>/start {link.data.code}</code>. Sau đó bấm <button type="button" className="text-brand underline" onClick={() => void q.refetch()}>Kiểm tra lại</button>.</p>
+              <p className="mt-1 text-muted">Hoặc gửi cho @{link.data.botUsername}: <code>/start {link.data.code}</code>. Sau đó bấm <button type="button" className="text-brand underline" disabled={poll.isPending} onClick={() => poll.mutate()}>{poll.isPending ? "Đang kiểm tra…" : "Kiểm tra lại"}</button>.</p>
+              {poll.isSuccess && !poll.data.linked && <p className="mt-1 text-warn">Chưa thấy tin /start — bấm Start trong Telegram rồi thử lại.</p>}
             </div>
           )}
         </div>

@@ -1231,6 +1231,39 @@ describe("Telegram: link with a one-time code, owner-only bot, morning message a
     expect((await cronTick(store, e, new Date("2026-11-30T03:40:00Z"), f)).telegram).toBeNull();
   });
 
+  it("when Telegram cannot reach the Worker (bad webhook), it falls back to polling: link, then commands", async () => {
+    const store = new MemoryStore();
+    const e = env({ TELEGRAM_BOT_TOKEN: TOKEN });
+    const sent: { chat_id: string; text: string }[] = [];
+    const queue: { update_id: number; message: unknown }[] = [];
+    const offsets: (number | undefined)[] = [];
+    const { f, calls } = mockFetch({
+      "https://api.telegram.org/": async (req) => {
+        const method = req.url.split("/").pop();
+        const body = (await req.json()) as { chat_id: string; text: string; offset?: number };
+        if (method === "getMe") return Response.json({ ok: true, result: { username: "EduBot" } });
+        if (method === "setWebhook") return Response.json({ ok: false, description: "Bad Request: bad webhook: Failed to resolve host: Temporary failure in name resolution" }, { status: 400 });
+        if (method === "deleteWebhook") return Response.json({ ok: true, result: true });
+        if (method === "getUpdates") return offsets.push(body.offset), Response.json({ ok: true, result: queue.filter((u) => u.update_id >= (body.offset ?? 0)) });
+        if (method === "sendMessage") return sent.push(body), Response.json({ ok: true, result: {} });
+        return Response.json({ ok: false });
+      },
+    });
+    const r = (await (await call(store, e, "POST", "/api/telegram/link", {}, f)).json()) as { code: string; mode: string };
+    expect(r.mode).toBe("polling");
+    expect(calls.filter((c) => c.endsWith("/setWebhook")).length).toBe(2); // one retry
+    expect(calls.some((c) => c.endsWith("/deleteWebhook"))).toBe(true);
+    queue.push({ update_id: 10, message: { chat: { id: 777, type: "private" }, text: `/start ${r.code}`, from: { first_name: "Tú" } } });
+    expect(((await (await call(store, e, "POST", "/api/telegram/poll", {}, f)).json()) as { linked: boolean }).linked).toBe(true);
+    expect(sent.at(-1)!.text).toContain("Đã kết nối");
+    // Next poll starts after the handled update; a command is answered at the next cron tick.
+    queue.push({ update_id: 11, message: { chat: { id: 777, type: "private" }, text: "/han" } });
+    await cronTick(store, e, new Date("2026-11-29T16:30:00Z"), f);
+    expect(offsets.at(-1)).toBe(11);
+    expect(sent.at(-1)!.text).toContain("Không có hạn nào");
+    expect(((await (await call(store, e, "GET", "/api/telegram/status")).json()) as { mode: string }).mode).toBe("polling");
+  });
+
   it("/api/stats counts this week from stored records", async () => {
     const store = new MemoryStore();
     await store.commit([{ type: "set", col: COL.privateDocs("owner-1"), id: "d1", data: { id: "d1", createdAt: "2026-11-27T03:00:00Z", receivedDate: "2026-11-27", archived: false, done: false, deadline: null, category: "Đào tạo", issuer: null, unit: null, textRead: null, extraction: null } }]);
