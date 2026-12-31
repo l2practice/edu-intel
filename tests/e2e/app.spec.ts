@@ -5,7 +5,7 @@ const ROUTES: [string, string][] = [
   ["/dong-nai", "Đồng Nai"], ["/ma-tran", "Ma trận hiệu lực"], ["/thay-doi", "Thay đổi văn bản"], ["/cong-van-dnu", "Công văn DNU"],
   ["/dai-hoc", "Theo dõi đại học"], ["/doi-sanh", "Đối sánh CTĐT"], ["/tro-ly", "Trợ lý AI"], ["/viec-can-lam", "Việc cần làm"],
   ["/da-luu", "Đã lưu"], ["/thong-bao", "Thông báo"], ["/kho-luu-tru", "Kho lưu trữ"], ["/nguon", "Quản lý nguồn"],
-  ["/suc-khoe-nguon", "Sức khỏe nguồn"], ["/nhat-ky", "Nhật ký"], ["/ai-han-muc", "AI & hạn mức"], ["/cai-dat", "Cài đặt"],
+  ["/suc-khoe-nguon", "Sức khỏe nguồn"], ["/nhat-ky", "Nhật ký"], ["/ai-han-muc", "AI & hạn mức"], ["/cai-dat", "Cài đặt"], ["/tong-hop", "Tổng hợp"],
 ];
 
 async function enterDemo(page: Page) {
@@ -254,4 +254,17 @@ test("sources and source health: search without accents and sort A→Z / Z→A",
     const za = await names.allTextContents();
     expect(za).toEqual([...az].reverse());
   }
+});
+
+test("Tổng hợp counts the demo data; Telegram card explains setup instead of a fake connect", async ({ page }) => {
+  await enterDemo(page);
+  await page.evaluate(() => { history.pushState({}, "", `${location.pathname.replace(/\/[^/]*$/, "")}/tong-hop`); dispatchEvent(new PopStateEvent("popstate")); });
+  await expect(page.getByRole("heading", { level: 1, name: "Tổng hợp" })).toBeVisible();
+  await expect(page.getByText("Tin & văn bản thu thập").first()).toBeVisible();
+  await page.getByRole("button", { name: "Năm học" }).click();
+  await expect(page.getByText(/^Năm học \d{4}-\d{4}$/)).toBeVisible();
+  await page.evaluate(() => { history.pushState({}, "", `${location.pathname.replace(/\/[^/]*$/, "")}/cai-dat`); dispatchEvent(new PopStateEvent("popstate")); });
+  await expect(page.getByRole("heading", { name: "Nhắc hạn qua Telegram" })).toBeVisible();
+  await expect(page.getByText("TELEGRAM_BOT_TOKEN")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Kết nối Telegram" })).toHaveCount(0);
 });

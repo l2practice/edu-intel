@@ -32,6 +32,8 @@ export interface Env {
   COLLECTOR_SECRET?: string;
   /** Bearer secret for /api/digest/daily (same value stored in the Apps Script properties). */
   DIGEST_SECRET?: string;
+  /** Telegram bot token from @BotFather (reminders + bot commands). The webhook secret is derived from it. */
+  TELEGRAM_BOT_TOKEN?: string;
   /** Local only: bypass Firebase auth. Refused unless ENVIRONMENT === "local". */
   DEV_AUTH_BYPASS?: string;
 }

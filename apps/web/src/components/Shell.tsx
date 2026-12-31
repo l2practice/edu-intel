@@ -26,6 +26,7 @@ export interface NavSection {
 
 export const NAV: NavSection[] = [
   { label: "Glance", icon: I(Sparkles), to: "/" },
+  { label: "Tổng hợp", icon: I(BarChart3), to: "/tong-hop" },
   {
     label: "Tin & chính sách", icon: I(Newspaper), to: "/tin-giao-duc",
     children: [

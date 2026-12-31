@@ -1146,3 +1146,97 @@ describe("Thêm nguồn: paste a link, preview, save, turn off, delete", () => {
     expect(blocked.message).toMatch(/không vượt chặn/);
   });
 });
+
+describe("Telegram: link with a one-time code, owner-only bot, morning message and outbox", () => {
+  const TOKEN = "123:ABC";
+  const tgMock = () => {
+    const sent: { chat_id: string; text: string }[] = [];
+    const m = mockFetch({
+      "https://api.telegram.org/": async (req) => {
+        const method = req.url.split("/").pop();
+        const body = (await req.json()) as { chat_id: string; text: string };
+        if (method === "getMe") return Response.json({ ok: true, result: { username: "EduBot" } });
+        if (method === "setWebhook") return Response.json({ ok: true, result: true });
+        if (method === "sendMessage") return sent.push(body), Response.json({ ok: true, result: {} });
+        return Response.json({ ok: false, description: "unknown" });
+      },
+    });
+    return { ...m, sent };
+  };
+  const hook = async (store: MemoryStore, e: Env, f: typeof fetch, text: string, chat = 777, secret?: string) => {
+    const { webhookSecret } = await import("./telegram");
+    return call(store, e, "POST", "/api/telegram/webhook", { message: { chat: { id: chat, type: "private" }, text, from: { first_name: "Tú" } } }, f, { "X-Telegram-Bot-Api-Secret-Token": secret ?? (await webhookSecret(e)) });
+  };
+
+  it("needs the token; a wrong webhook secret is refused; strangers and expired codes cannot link", async () => {
+    const store = new MemoryStore();
+    await expect(call(store, env(), "POST", "/api/telegram/link")).rejects.toMatchObject({ status: 503 });
+    const e = env({ TELEGRAM_BOT_TOKEN: TOKEN });
+    const { f, sent, calls } = tgMock();
+    const r = (await (await call(store, e, "POST", "/api/telegram/link", {}, f)).json()) as { code: string; deepLink: string };
+    expect(r.deepLink).toBe(`https://t.me/EduBot?start=${r.code}`);
+    expect(calls.some((c) => c.includes("/setWebhook"))).toBe(true);
+    await expect(hook(store, e, f, `/start ${r.code}`, 777, "wrong")).rejects.toMatchObject({ status: 401 });
+    await hook(store, e, f, "/start guessed", 666);
+    await hook(store, e, f, "/han", 666);
+    expect(sent.every((m) => m.text.includes("bot riêng"))).toBe(true);
+    expect(((await (await call(store, e, "GET", "/api/telegram/status")).json()) as { linked: boolean }).linked).toBe(false);
+    // Redeem, then the code is spent: a second chat cannot reuse it.
+    await hook(store, e, f, `/start ${r.code}`, 777);
+    expect(sent.at(-1)!.text).toContain("Đã kết nối EduIntel với Tú");
+    await hook(store, e, f, `/start ${r.code}`, 888);
+    expect(sent.at(-1)!.text).toContain("bot riêng");
+    expect(((await (await call(store, e, "GET", "/api/telegram/status")).json()) as { linked: boolean }).linked).toBe(true);
+  });
+
+  it("commands answer the owner; cron sends one morning message, then reminders one by one, never at night; Mật stays out", async () => {
+    const store = new MemoryStore();
+    const e = env({ TELEGRAM_BOT_TOKEN: TOKEN });
+    const { f, sent } = tgMock();
+    await store.commit([{ type: "set", col: COL.secrets("owner-1"), id: "telegram", data: { chatId: "777", linkedAt: NOW.toISOString() } }]);
+    const t = (id: string, title: string, dueDate: string) => ({ type: "set" as const, col: COL.tasks("owner-1"), id, data: { v: 1, id, uid: "owner-1", title, notes: null, dueDate, priority: "high", status: "todo", snoozedUntil: null, evidenceItemIds: [], origin: "owner", createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() } });
+    await store.commit([
+      t("t1", "Nộp đề cương học phần", "2026-11-30"),
+      t("task_doc_secret", "Hạn công văn: Đề thi mật", "2026-11-30"),
+      { type: "set", col: COL.privateDocs("owner-1"), id: "secret", data: { id: "secret", classification: "confidential" } },
+    ]);
+    await hook(store, e, f, "/han");
+    expect(sent.at(-1)!.text).toContain("Nộp đề cương học phần");
+    expect(sent.at(-1)!.text).not.toContain("Đề thi mật");
+
+    // 23:30 VN on 29/11: notifications are created (outbox) but nothing is pushed.
+    const night = new Date("2026-11-29T16:30:00Z");
+    const n0 = sent.length;
+    expect((await cronTick(store, e, night, f)).telegram).toBe("quiet");
+    expect(sent.length).toBe(n0);
+    const notes = await store.query<{ id: string; tg?: string; private?: boolean }>(COL.notifications("owner-1"), { limit: 10 });
+    expect(notes.length).toBe(2);
+    expect(notes.every((n) => n.tg === "pending")).toBe(true);
+    expect(notes.find((n) => n.id.includes("secret"))!.private).toBe(true);
+
+    // 07:10 VN on 30/11: one morning message carrying both; outbox marked as delivered in it.
+    const morning = new Date("2026-11-30T00:10:00Z");
+    expect((await cronTick(store, e, morning, f)).telegram).toMatch(/^daily sent/);
+    const daily = sent.at(-1)!.text;
+    expect(sent.length).toBe(n0 + 1);
+    expect(daily).toContain("Hôm nay đến hạn");
+    expect(daily).toContain("Nộp đề cương học phần");
+    expect(daily).not.toContain("Đề thi mật");
+    expect((await store.query<{ tg?: string }>(COL.notifications("owner-1"), { limit: 10 })).every((n) => n.tg === "digest")).toBe(true);
+
+    // Later that day a new reminder goes out on its own; the morning message is not repeated.
+    await store.commit([{ type: "set", col: COL.notifications("owner-1"), id: "rem_new", data: { id: "rem_new", uid: "owner-1", createdAt: "2026-11-30T03:00:00Z", title: "TT 08: mốc 07/12 (còn 7 ngày)", body: "", itemId: null, reminderId: null, readAt: null, tg: "pending" } }]);
+    expect((await cronTick(store, e, new Date("2026-11-30T03:20:00Z"), f)).telegram).toBe("sent 1");
+    expect(sent.at(-1)!.text).toBe("🔔 <b>TT 08: mốc 07/12 (còn 7 ngày)</b>");
+    expect((await cronTick(store, e, new Date("2026-11-30T03:40:00Z"), f)).telegram).toBeNull();
+  });
+
+  it("/api/stats counts this week from stored records", async () => {
+    const store = new MemoryStore();
+    await store.commit([{ type: "set", col: COL.privateDocs("owner-1"), id: "d1", data: { id: "d1", createdAt: "2026-11-27T03:00:00Z", receivedDate: "2026-11-27", archived: false, done: false, deadline: null, category: "Đào tạo", issuer: null, unit: null, textRead: null, extraction: null } }]);
+    const s = (await (await call(store, env(), "GET", "/api/stats?range=week")).json()) as { period: { from: string }; docs: { total: number; byGroup: { key: string }[] } };
+    expect(s.period.from).toBe("2026-11-23");
+    expect(s.docs.total).toBe(1);
+    expect(s.docs.byGroup[0]!.key).toBe("Đào tạo");
+  });
+});
