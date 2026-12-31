@@ -27,6 +27,7 @@
 | `TOKEN_ENC_KEY` | for Drive | `openssl rand -base64 32` |
 | `COLLECTOR_SECRET` | for collector | `openssl rand -base64 32` (same value in GitHub secret) |
 | `DIGEST_SECRET` | for daily email | `openssl rand -base64 32` (same value in the Apps Script properties) |
+| `TELEGRAM_BOT_TOKEN` | for Telegram reminders | token from @BotFather; the webhook secret is derived from it (HMAC), nothing else to set |
 
 `GEMINI_API_KEY` can instead be entered in the app (**AI & hạn mức**); it is then stored encrypted with `TOKEN_ENC_KEY`, so that secret is required for UI-entered keys. A Worker secret always wins over a UI-entered key.
 
@@ -49,6 +50,12 @@
 3. Script Properties: `EDUINTEL_API` (Worker URL, no trailing slash), `DIGEST_SECRET`.
 4. Run `testDigest` once (grant permissions), then `installDailyTrigger` (≈ 06:30 Asia/Ho_Chi_Minh daily).
 Preview anytime in the app: **Cài đặt → Xem trước bản tin hôm nay**.
+
+## 5b. Telegram reminders and bot
+1. Telegram → @BotFather → `/newbot` → copy the token.
+2. `npx wrangler secret put TELEGRAM_BOT_TOKEN`.
+3. App → **Cài đặt → Nhắc hạn qua Telegram → Kết nối Telegram**: registers the webhook (`/api/telegram/webhook`, verified by the `X-Telegram-Bot-Api-Secret-Token` header) and shows a one-time `/start` link valid 15 minutes. Only the chat that redeems it is answered.
+4. The cron sends the morning agenda once a day after 07:00 VN and new reminders 07:00–21:00. Deadlines of Mật documents are sent as "🔒 hạn một công văn Mật" only.
 
 ## 6. Optional collector
 - Copy `collectors/python/github-workflow.example.yml` to `.github/workflows/eduintel-collector.yml` in this private repo; set secrets `EDUINTEL_API`, `EDUINTEL_COLLECTOR_SECRET`.

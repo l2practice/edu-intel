@@ -23,3 +23,5 @@ export * from "./zaloMessage";
 export * from "./schoolYear";
 export * from "./adminDoc";
 export * from "./discover";
+export * from "./stats";
+export * from "./telegram";

@@ -558,6 +558,7 @@ export function SettingsPage() {
               ))}
             </div>
           </Card>
+          <TelegramCard />
           <DigestCard />
           <Card>
             <h2 className="mb-2 font-semibold text-navy">Dữ liệu trên thiết bị</h2>
@@ -567,6 +568,60 @@ export function SettingsPage() {
         </div>
       )}
     </>
+  );
+}
+
+interface TgStatus { configured: boolean; linked: boolean; linkedAt: string | null; botUsername: string | null; lastDailyDate: string | null; lastError: string | null }
+
+function TelegramCard() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["telegram"], queryFn: () => get<TgStatus>("/api/telegram/status") });
+  const link = useMutation({ mutationFn: () => post<{ deepLink: string; code: string; expiresAt: string; botUsername: string }>("/api/telegram/link"), onSuccess: () => qc.invalidateQueries({ queryKey: ["telegram"] }) });
+  const unlink = useMutation({ mutationFn: () => del("/api/telegram/link"), onSuccess: () => { link.reset(); void qc.invalidateQueries({ queryKey: ["telegram"] }); } });
+  const test = useMutation({ mutationFn: () => post("/api/telegram/test") });
+  const t = q.data;
+  const err = (e: unknown) => (e instanceof ApiError ? e.message : "Lỗi");
+  return (
+    <Card className="lg:col-span-2">
+      <h2 className="mb-1 font-semibold text-navy">Nhắc hạn qua Telegram</h2>
+      <p className="text-sm text-muted">
+        Mỗi sáng 07:00 bot gửi lịch trong ngày (quá hạn, hôm nay, ngày mai, 7 ngày tới; thứ Hai kèm tổng hợp tuần trước). Nhắc mốc mới được gửi từ 07:00 đến 21:00, không gửi ban đêm.
+        Hạn của công văn <b>Mật</b> chỉ hiện là “🔒 hạn một công văn Mật”, không lộ trích yếu. Lệnh: /homnay, /han, /tuan, /thang.
+      </p>
+      {q.isLoading ? <Skeleton lines={1} /> : q.isError ? <ErrorState error={q.error} /> : t && !t.configured ? (
+        <details className="mt-2 text-sm" open>
+          <summary className="cursor-pointer text-brand">Cách bật (5 phút, miễn phí)</summary>
+          <ol className="mt-2 list-decimal pl-5 text-muted">
+            <li>Trên Telegram, mở <b>@BotFather</b> → gửi <code>/newbot</code> → đặt tên → nhận <b>token</b>.</li>
+            <li>Đặt token cho Worker: <code>npx wrangler secret put TELEGRAM_BOT_TOKEN</code> (dán token khi được hỏi). Token không bao giờ nằm trong mã nguồn hay trình duyệt.</li>
+            <li>Tải lại trang này → bấm <b>“Kết nối Telegram”</b>.</li>
+          </ol>
+        </details>
+      ) : t && t.linked ? (
+        <div className="mt-2 space-y-2 text-sm">
+          <p><Badge tone="ok">Đã kết nối</Badge> {t.botUsername ? <>với <b>@{t.botUsername}</b></> : null}{t.linkedAt ? ` · từ ${formatVnDateTime(t.linkedAt)}` : ""}{t.lastDailyDate ? ` · lịch sáng gần nhất ${t.lastDailyDate.split("-").reverse().join("/")}` : ""}</p>
+          {t.lastError && <p className="text-bad">Lần gửi gần nhất lỗi: {t.lastError}</p>}
+          <div className="flex flex-wrap gap-2">
+            <Button onClick={() => test.mutate()} disabled={test.isPending}>Gửi tin thử</Button>
+            <Button variant="ghost" onClick={() => window.confirm("Ngắt kết nối Telegram? Bot sẽ thôi gửi nhắc hạn.") && unlink.mutate()}>Ngắt kết nối</Button>
+          </div>
+          {test.isSuccess && <p className="text-ok">Đã gửi — kiểm tra Telegram.</p>}
+          {test.isError && <p className="text-bad">{err(test.error)}</p>}
+        </div>
+      ) : t && (
+        <div className="mt-2 space-y-2 text-sm">
+          <Button variant="primary" onClick={() => link.mutate()} disabled={link.isPending}>{link.isPending ? "Đang chuẩn bị…" : "Kết nối Telegram"}</Button>
+          {link.isError && <p className="text-bad">{err(link.error)}</p>}
+          {link.data && (
+            <div className="rounded-lg border border-line bg-bg p-3">
+              <p>Mở liên kết dưới đây trên điện thoại hoặc máy có Telegram rồi bấm <b>Start</b> (hiệu lực 15 phút, dùng một lần):</p>
+              <a className="mt-1 inline-block break-all font-semibold text-brand" href={link.data.deepLink} target="_blank" rel="noreferrer">{link.data.deepLink}</a>
+              <p className="mt-1 text-muted">Hoặc gửi cho @{link.data.botUsername}: <code>/start {link.data.code}</code>. Sau đó bấm <button type="button" className="text-brand underline" onClick={() => void q.refetch()}>Kiểm tra lại</button>.</p>
+            </div>
+          )}
+        </div>
+      )}
+    </Card>
   );
 }
 

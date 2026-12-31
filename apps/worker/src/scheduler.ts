@@ -18,6 +18,7 @@ import { type Env, intVar } from "./env";
 import { analyzeItems } from "./gemini";
 import { emptyState, runSource } from "./ingest";
 import { COL, type DocStore, PreconditionFailed, type WriteOp } from "./store/types";
+import { maskedTaskIds, telegramTick } from "./telegram";
 
 export const SUPPORTED_ADAPTERS: Source["adapter"][] = ["rss", "congbao_list", "html_list"];
 /** html_list is only runnable when the source carries a listConfig. */
@@ -148,12 +149,22 @@ export async function processSource(store: DocStore, env: Env, source: Source, s
   return out;
 }
 
+/** Notifications enter the Telegram outbox only while a chat is linked (no backlog blast on linking). */
+async function tgFields(store: DocStore, uid: string): Promise<Pick<Notification, "tg"> | Record<string, never>> {
+  const link = (await store.get<{ chatId?: string | null }>(COL.secrets(uid), "telegram"))?.data;
+  return link?.chatId ? { tg: "pending" } : {};
+}
+
 export async function deliverReminders(store: DocStore, uid: string, now: Date): Promise<number> {
   const pending = await store.query<Reminder>(COL.reminders(uid), { where: [["status", "==", "pending"], ["fireAt", "<=", now.toISOString()]], orderBy: [{ field: "fireAt" }], limit: 100 });
   const due = dueReminders(pending, now);
   const superseded = supersededReminders(pending, due, now);
-  if (!due.length && !superseded.length) return 0;
+  // Task deadlines are delivered whether or not any legal reminder is due (an early return here
+  // used to skip them entirely on days without legal reminders).
+  const tasks = await deliverTaskReminders(store, uid, now);
+  if (!due.length && !superseded.length) return tasks;
   const items = await store.getMany<Item>(COL.items, due.map((r) => r.itemId));
+  const tg = await tgFields(store, uid);
   const ops: WriteOp[] = [];
   for (const r of due) {
     const it = items.get(r.itemId);
@@ -164,7 +175,7 @@ export async function deliverReminders(store: DocStore, uid: string, now: Date):
       id: r.id, uid, createdAt: now.toISOString(),
       title: `${it?.legal?.identity.number ?? "Văn bản"}: mốc ${r.eventDate.split("-").reverse().join("/")} (${when})`,
       body: `${it?.title ?? r.itemId}${r.late ? " — nhắc trễ do hệ thống gián đoạn" : ""}`.slice(0, 1000),
-      itemId: r.itemId, reminderId: r.id, readAt: null,
+      itemId: r.itemId, reminderId: r.id, readAt: null, ...tg,
     };
     // Notification id = reminder key ⇒ "create" fails if it already exists (no double notify).
     if (await store.createIfAbsent(COL.notifications(uid), n.id, n as unknown as Record<string, unknown>)) {
@@ -173,7 +184,7 @@ export async function deliverReminders(store: DocStore, uid: string, now: Date):
   }
   for (const id of superseded) ops.push({ type: "merge", col: COL.reminders(uid), id, data: { status: "cancelled" } });
   if (ops.length) await store.commit(ops);
-  return due.length + (await deliverTaskReminders(store, uid, now));
+  return due.length + tasks;
 }
 
 /**
@@ -183,6 +194,8 @@ export async function deliverReminders(store: DocStore, uid: string, now: Date):
 export async function deliverTaskReminders(store: DocStore, uid: string, now: Date): Promise<number> {
   const today = vnDateOf(now);
   const tasks = await store.query<Task>(COL.tasks(uid), { where: [["dueDate", "<=", addDays(today, 1)]], limit: 200 });
+  const tg = await tgFields(store, uid);
+  const masked = await maskedTaskIds(store, uid, tasks);
   let n = 0;
   for (const t of tasks) {
     if ((t.status !== "todo" && t.status !== "in_progress") || !t.dueDate) continue;
@@ -190,7 +203,7 @@ export async function deliverTaskReminders(store: DocStore, uid: string, now: Da
     const kind = t.dueDate === today ? "today" : t.dueDate > today ? "tomorrow" : "overdue";
     const id = `task_${t.id}_${t.dueDate}_${kind}`.replace(/[^A-Za-z0-9_-]/g, "-");
     const title = kind === "today" ? `Hôm nay đến hạn: ${t.title}` : kind === "tomorrow" ? `Ngày mai đến hạn: ${t.title}` : `Quá hạn (${t.dueDate.split("-").reverse().join("/")}): ${t.title}`;
-    const note: Notification = { id, uid, createdAt: now.toISOString(), title: title.slice(0, 200), body: (t.notes ?? "").slice(0, 1000), itemId: null, reminderId: null, readAt: null };
+    const note: Notification = { id, uid, createdAt: now.toISOString(), title: title.slice(0, 200), body: (t.notes ?? "").slice(0, 1000), itemId: null, reminderId: null, readAt: null, ...tg, ...(masked.has(t.id) ? { private: true } : {}) };
     if (await store.createIfAbsent(COL.notifications(uid), id, note as unknown as Record<string, unknown>)) n++;
   }
   return n;
@@ -201,6 +214,7 @@ export interface CronReport {
   processed: { sourceId: string; outcome: string; itemsNew: number; error: string | null }[];
   reminders: number;
   ai: string | null;
+  telegram?: string | null;
 }
 
 /** One bounded cron tick. Safe to run concurrently (lease) and repeatedly (idempotent). */
@@ -217,6 +231,11 @@ export async function cronTick(store: DocStore, env: Env, now: Date, fetchImpl?:
       report.processed.push({ sourceId: s.id, outcome: out.check.outcome, itemsNew: out.check.itemsNew, error: out.check.error });
     }
     report.reminders = await deliverReminders(store, env.OWNER_UID, now);
+    try {
+      report.telegram = await telegramTick(store, env, now, fetchImpl);
+    } catch (e) {
+      report.telegram = `error ${e instanceof Error ? e.name : "unknown"}`; // never block ingestion/AI
+    }
     // AI queue: a few relevant, unanalysed public items per tick (quota-guarded inside).
     const candidates = await store.query<Item>(COL.items, { where: [["aiAnalyzedAt", "==", null]], orderBy: [{ field: "collectedAt", dir: "desc" }], limit: 12 });
     const relevant = candidates.filter((i) => i.relevance >= 0.3).slice(0, 6);

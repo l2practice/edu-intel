@@ -74,6 +74,7 @@ import { emptyState } from "./ingest";
 import { loadTaxonomy, TAXONOMY_DOC } from "./taxonomy";
 import { adapterSupported, loadPrefs, loadSources, processSource, ruleFromPrefs, snapshotInvalidateOp, snapshotOps, sourceSync } from "./scheduler";
 import { memo } from "./memo";
+import * as tg from "./telegram";
 import { COL, type DocStore, type WriteOp } from "./store/types";
 
 /** Shared, stale-tolerant reads are reused for 3 minutes within a warm isolate (see memo.ts). */
@@ -1590,6 +1591,72 @@ route(
     const d = await buildDigest(c.store, c.env, c.now, c.env.APP_URL ?? c.env.ALLOWED_ORIGIN);
     await c.store.commit([audit("system", "digest_built", d.date, JSON.stringify(d.counts).slice(0, 400), c.now)]);
     return json(d);
+  },
+  "none",
+);
+
+// ───────────────────────── Tổng hợp (statistics) ─────────────────────────
+
+route("GET", "/api/stats", async (c) => {
+  const range = z.enum(["week", "month", "school_year"]).catch("week").parse(c.url.searchParams.get("range"));
+  const offset = z.coerce.number().int().min(-24).max(0).catch(0).parse(c.url.searchParams.get("offset") ?? 0);
+  const stats = await memo(c.store, `stats:${range}:${offset}`, MEMO_MS, () => tg.statsFor(c.store, c.env, c.now, range, offset));
+  return json({ ...stats, asOf: c.now.toISOString() });
+});
+
+// ───────────────────────── Telegram bot ─────────────────────────
+
+route("GET", "/api/telegram/status", async (c) => {
+  const l = await tg.loadLink(c.store, c.env);
+  return json({ configured: tg.telegramConfigured(c.env), linked: !!l.chatId, linkedAt: l.linkedAt, botUsername: l.botUsername, lastDailyDate: l.lastDailyDate, lastError: l.lastError });
+});
+
+/** Registers the webhook (idempotent) and issues a one-time code, valid 15 minutes, for /start. */
+route("POST", "/api/telegram/link", async (c) => {
+  if (!tg.telegramConfigured(c.env)) throw new HttpError(503, "telegram_disabled", "Chưa đặt secret TELEGRAM_BOT_TOKEN trên Worker");
+  const me = await tg.tgApi<{ username?: string }>(c.env, "getMe", {}, c.fetchImpl);
+  if (!me.ok || !me.result?.username) throw new HttpError(502, "telegram_token", `Telegram không nhận token: ${me.description ?? "lỗi"}`);
+  const hook = await tg.tgApi(c.env, "setWebhook", { url: `${c.url.origin}/api/telegram/webhook`, secret_token: await tg.webhookSecret(c.env), allowed_updates: ["message"], drop_pending_updates: true }, c.fetchImpl);
+  if (!hook.ok) throw new HttpError(502, "telegram_webhook", `Không đăng ký được webhook: ${hook.description ?? "lỗi"}`);
+  const code = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(36).padStart(2, "0")).join("").slice(0, 16);
+  const expiresAt = new Date(c.now.getTime() + 15 * 60_000).toISOString();
+  await tg.saveLink(c.store, c.env, { botUsername: me.result.username, pendingCode: code, codeExpiresAt: expiresAt });
+  await c.store.commit([audit("owner", "telegram_link_code", null, me.result.username, c.now)]);
+  return json({ botUsername: me.result.username, code, expiresAt, deepLink: `https://t.me/${me.result.username}?start=${code}` });
+});
+
+route("DELETE", "/api/telegram/link", async (c) => {
+  await tg.saveLink(c.store, c.env, { chatId: null, linkedAt: null, pendingCode: null, codeExpiresAt: null });
+  await c.store.commit([audit("owner", "telegram_unlink", null, null, c.now)]);
+  return json({ ok: true });
+});
+
+route("POST", "/api/telegram/test", async (c) => {
+  const l = await tg.loadLink(c.store, c.env);
+  if (!l.chatId) throw new HttpError(409, "telegram_not_linked", "Chưa kết nối Telegram");
+  const r = await tg.sendText(c.env, l.chatId, "✅ Tin thử từ EduIntel. Nhắc hạn sẽ đến đây (07:00–21:00).", c.fetchImpl);
+  if (!r.ok) throw new HttpError(502, "telegram_send", `Telegram từ chối: ${r.description ?? "lỗi"}`);
+  return json({ ok: true });
+});
+
+/** Telegram → Worker. Auth: the secret_token header set by setWebhook, compared in constant time. */
+route(
+  "POST",
+  "/api/telegram/webhook",
+  async (c) => {
+    if (!tg.telegramConfigured(c.env)) throw new HttpError(503, "telegram_disabled");
+    const got = c.req.headers.get("X-Telegram-Bot-Api-Secret-Token") ?? "";
+    const want = await tg.webhookSecret(c.env);
+    if (!got || !(await hmacVerify(want, "tg", await hmacSign(got, "tg")))) throw new HttpError(401, "bad_webhook_secret");
+    const raw = await c.req.text();
+    if (raw.length > 100_000) return json({ ok: true });
+    try {
+      await tg.handleUpdate(c.store, c.env, JSON.parse(raw), c.now, c.fetchImpl);
+    } catch (e) {
+      // Answer 200 anyway: Telegram would otherwise resend the same update again and again.
+      console.error("telegram update failed", e instanceof Error ? e.name : "unknown");
+    }
+    return json({ ok: true });
   },
   "none",
 );

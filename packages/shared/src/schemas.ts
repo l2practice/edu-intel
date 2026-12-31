@@ -275,6 +275,11 @@ export const Notification = z.object({
   itemId: z.string().nullable(),
   reminderId: z.string().nullable(),
   readAt: nInstant,
+  /** Telegram outbox: "pending" only when a chat is linked; "digest" = sent inside the morning message. */
+  tg: z.enum(["pending", "sent", "digest", "skipped", "failed"]).optional(),
+  tgAttempts: z.number().int().optional(),
+  /** Mirrors a Mật document: the title is never sent outside the app. */
+  private: z.boolean().optional(),
 });
 export type Notification = z.infer<typeof Notification>;
 
