@@ -125,6 +125,8 @@ export const HELP_MESSAGE = [
   "/han — mọi hạn trong 14 ngày tới",
   "/tuan — tổng hợp tuần này",
   "/thang — tổng hợp tháng này",
+  "/plan — kế hoạch 7 ngày tới",
+  "/muctieu — mục tiêu & định hướng tháng",
   "",
   "Hoặc hỏi tự nhiên, ví dụ: “tuần này có hạn gì?”, “công văn 123/TB-ĐHĐN về gì?”, “tháng này phòng Đào tạo gửi gì?”, “công văn nào chưa xử lý?”, “quy định mới về chuẩn giảng viên là gì?”.",
   "",

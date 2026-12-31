@@ -1331,3 +1331,48 @@ describe("Hỏi đáp: records answered without AI; AI only over allowed sources
     expect(sent.at(-1)).not.toContain("Đề thi");
   });
 });
+
+describe("Kế hoạch & định hướng: goals, related records, AI steps only from allowed sources", () => {
+  it("saves goals, finds related items and documents, and the AI never sees the Mật document", async () => {
+    const store = new MemoryStore();
+    const item = { v: 1, id: "n1", kind: "news", sourceId: "tuoitre_giaoduc", alsoSeenIn: [], canonicalUrl: "https://tuoitre.vn/kd.htm", title: "Bộ GD-ĐT hướng dẫn kiểm định chương trình đào tạo giáo viên", excerpt: "Các trường sư phạm phải hoàn thành tự đánh giá chương trình trước tháng 6/2027.", author: null, contentHash: "x", visibility: "public", region: "national", topics: ["accreditation"], relevance: 0.8, publishedAt: null, collectedAt: NOW.toISOString(), lastCheckedAt: null, lastChangedAt: null, aiAnalyzedAt: null, legal: null, version: 1, analysisId: null };
+    const doc = (id: string, subject: string, classification: string) => ({ type: "set" as const, col: COL.privateDocs("owner-1"), id, data: { id, uid: "owner-1", fileName: `${id}.pdf`, subject, number: null, issuer: null, unit: null, category: null, topic: null, textRead: null, extraction: null, receivedDate: "2026-11-20", createdAt: "2026-11-20T03:00:00Z", deadline: null, done: false, archived: false, driveUrl: null, classification, cloudAiAuthorized: false } });
+    await store.commit([{ type: "set", col: COL.items, id: "n1", data: item }, doc("pub", "Kế hoạch tự đánh giá chương trình đào tạo SP Anh", "public"), doc("sec", "Danh sách minh chứng kiểm định mật", "confidential")]);
+    const e = env({ GEMINI_ENABLED: "true", GEMINI_API_KEY: "k" });
+    const goals = [{ id: "g1", title: "Hoàn thành tự đánh giá CTĐT SP Anh", area: "accreditation", keywords: ["kiểm định", "tự đánh giá"] }];
+    await call(store, e, "PUT", "/api/goals", { goals });
+    await expect(call(store, e, "PUT", "/api/goals", { goals: [...goals, ...goals] })).rejects.toMatchObject({ status: 400 });
+
+    const o = (await (await call(store, e, "GET", "/api/orientation?month=2026-11")).json()) as { goals: { items: { id: string }[]; docs: { id: string }[] }[]; ai: unknown };
+    expect(o.goals[0]!.items.map((i) => i.id)).toEqual(["n1"]);
+    expect(o.goals[0]!.docs.map((d) => d.id).sort()).toEqual(["pub", "sec"]);
+    expect(o.ai).toBeNull();
+
+    let prompt = "";
+    const { f } = mockFetch({
+      "https://tuoitre.vn/": () => new Response("<html></html>", { headers: { "Content-Type": "text/html" } }),
+      "https://generativelanguage.googleapis.com/": async (req) => {
+        prompt = await req.text();
+        return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ goals: [{ goalId: "g1", steps: [
+          { text: "Hoàn thành tự đánh giá trước tháng 6/2027", evidence: [{ sourceId: "n1", quote: "hoàn thành tự đánh giá chương trình trước tháng 6/2027" }] },
+          { text: "Bịa đặt", evidence: [{ sourceId: "n1", quote: "câu không có trong nguồn" }] },
+        ], inference: null }, { goalId: "ghost", steps: [] }] }) }] } }] });
+      },
+    });
+    const g = (await (await call(store, e, "POST", "/api/orientation/generate", { month: "2026-11" }, f)).json()) as { goals: { goalId: string; steps: unknown[] }[]; dropped: number };
+    expect(g.goals.map((x) => x.goalId)).toEqual(["g1"]);
+    expect(g.goals[0]!.steps.length).toBe(1);
+    expect(g.dropped).toBe(1);
+    expect(prompt).toContain("Kế hoạch tự đánh giá");
+    expect(prompt).not.toContain("minh chứng kiểm định mật");
+    const again = (await (await call(store, e, "GET", "/api/orientation?month=2026-11")).json()) as { ai: { goals: unknown[] } };
+    expect(again.ai.goals.length).toBe(1);
+
+    const sent: string[] = [];
+    const tgf = mockFetch({ "https://api.telegram.org/": async (req) => (sent.push(((await req.json()) as { text: string }).text), Response.json({ ok: true, result: {} })) }).f;
+    await store.commit([{ type: "set", col: COL.secrets("owner-1"), id: "telegram", data: { chatId: "777" } }]);
+    const { handleUpdate } = await import("./telegram");
+    await handleUpdate(store, env({ TELEGRAM_BOT_TOKEN: "1:A" }), { message: { chat: { id: 777, type: "private" }, text: "/plan" } }, NOW, tgf);
+    expect(sent.at(-1)).toContain("Kế hoạch");
+  });
+});

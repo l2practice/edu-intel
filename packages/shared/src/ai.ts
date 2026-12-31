@@ -116,7 +116,7 @@ QUY TẮC BẮT BUỘC:
 ${GLANCE_INSTRUCTION}`;
 
 /** Escape anything that could close our delimiter. */
-function fence(s: string): string {
+export function fence(s: string): string {
   return s.replace(/<\/?source[^>]*>/gi, "[thẻ đã lọc]");
 }
 

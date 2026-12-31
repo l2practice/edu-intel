@@ -59,6 +59,7 @@ export const NAV: NavSection[] = [
     label: "Công việc", icon: I(CheckSquare), to: "/viec-can-lam",
     children: [
       { to: "/viec-can-lam", label: "Việc cần làm" },
+      { to: "/ke-hoach", label: "Kế hoạch & định hướng" },
       { to: "/thong-bao", label: "Thông báo" },
       { to: "/da-luu", label: "Đã lưu" },
       { to: "/kho-luu-tru", label: "Kho lưu trữ" },

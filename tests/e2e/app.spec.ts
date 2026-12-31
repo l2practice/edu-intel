@@ -5,7 +5,7 @@ const ROUTES: [string, string][] = [
   ["/dong-nai", "Đồng Nai"], ["/ma-tran", "Ma trận hiệu lực"], ["/thay-doi", "Thay đổi văn bản"], ["/cong-van-dnu", "Công văn DNU"],
   ["/dai-hoc", "Theo dõi đại học"], ["/doi-sanh", "Đối sánh CTĐT"], ["/tro-ly", "Trợ lý AI"], ["/viec-can-lam", "Việc cần làm"],
   ["/da-luu", "Đã lưu"], ["/thong-bao", "Thông báo"], ["/kho-luu-tru", "Kho lưu trữ"], ["/nguon", "Quản lý nguồn"],
-  ["/suc-khoe-nguon", "Sức khỏe nguồn"], ["/nhat-ky", "Nhật ký"], ["/ai-han-muc", "AI & hạn mức"], ["/cai-dat", "Cài đặt"], ["/tong-hop", "Tổng hợp"],
+  ["/suc-khoe-nguon", "Sức khỏe nguồn"], ["/nhat-ky", "Nhật ký"], ["/ai-han-muc", "AI & hạn mức"], ["/cai-dat", "Cài đặt"], ["/tong-hop", "Tổng hợp"], ["/ke-hoach", "Kế hoạch & định hướng"],
 ];
 
 async function enterDemo(page: Page) {
@@ -278,4 +278,18 @@ test("Trợ lý: records questions are answered without AI; open questions say A
   await page.getByLabel("Câu hỏi").press("Enter");
   await expect(page.getByText(/Chỉ trả kết quả tìm kiếm/)).toBeVisible();
   await expect(page.getByText("❓", { exact: false })).toHaveCount(2);
+});
+
+test("Kế hoạch: 7-day plan renders; a goal can be added and shows what was found for it", async ({ page }) => {
+  await enterDemo(page);
+  await page.evaluate(() => { history.pushState({}, "", `${location.pathname.replace(/\/[^/]*$/, "")}/ke-hoach`); dispatchEvent(new PopStateEvent("popstate")); });
+  await expect(page.getByRole("heading", { name: "Kế hoạch 7 ngày tới" })).toBeVisible();
+  await expect(page.getByText(/· hôm nay/)).toBeVisible();
+  await page.getByRole("button", { name: "Thêm mục tiêu" }).click();
+  await page.getByLabel("Mục tiêu", { exact: true }).fill("Theo dõi tuyển sinh thạc sĩ ngôn ngữ Anh");
+  await page.getByLabel(/Từ khoá/).fill("tuyển sinh, thạc sĩ");
+  await page.getByRole("button", { name: "Lưu" }).click();
+  await expect(page.getByText("Theo dõi tuyển sinh thạc sĩ ngôn ngữ Anh")).toBeVisible();
+  await expect(page.getByText("Tin & văn bản liên quan")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Tạo định hướng tháng" })).toBeVisible();
 });
