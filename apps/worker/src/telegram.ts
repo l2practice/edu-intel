@@ -40,9 +40,16 @@ export interface TelegramLink {
   codeExpiresAt: string | null;
   lastDailyDate: string | null;
   lastError: string | null;
+  /**
+   * "webhook": Telegram calls the Worker. "polling": Telegram could not reach the Worker's host
+   * (e.g. "Failed to resolve host"), so the Worker fetches updates itself (getUpdates) on each
+   * cron tick and when the owner presses "Kiểm tra lại".
+   */
+  mode: "webhook" | "polling" | null;
+  updateOffset: number | null;
 }
 const DOC = "telegram";
-const empty: TelegramLink = { chatId: null, linkedAt: null, botUsername: null, pendingCode: null, codeExpiresAt: null, lastDailyDate: null, lastError: null };
+const empty: TelegramLink = { chatId: null, linkedAt: null, botUsername: null, pendingCode: null, codeExpiresAt: null, lastDailyDate: null, lastError: null, mode: null, updateOffset: null };
 
 export const telegramConfigured = (env: Env) => !!env.TELEGRAM_BOT_TOKEN;
 export async function loadLink(store: DocStore, env: Env): Promise<TelegramLink> {
@@ -162,6 +169,43 @@ export async function handleUpdate(store: DocStore, env: Env, update: unknown, n
   }
 }
 
+// ───────────────────────── Polling fallback ─────────────────────────
+
+/** Register the webhook; if Telegram cannot reach this host, fall back to polling. */
+export async function setupDelivery(store: DocStore, env: Env, origin: string, fetchImpl?: typeof fetch): Promise<{ mode: "webhook" | "polling"; reason: string | null }> {
+  const body = { url: `${origin}/api/telegram/webhook`, secret_token: await webhookSecret(env), allowed_updates: ["message"] };
+  let hook = await tgApi(env, "setWebhook", body, fetchImpl);
+  if (!hook.ok) hook = await tgApi(env, "setWebhook", body, fetchImpl);
+  if (hook.ok) {
+    await saveLink(store, env, { mode: "webhook" });
+    return { mode: "webhook", reason: null };
+  }
+  // getUpdates only works while no webhook is set.
+  await tgApi(env, "deleteWebhook", {}, fetchImpl);
+  await saveLink(store, env, { mode: "polling" });
+  return { mode: "polling", reason: hook.description ?? "Telegram không gọi được tới Worker" };
+}
+
+/** Fetch and handle pending updates (polling mode only). Returns how many were handled. */
+export async function pollUpdates(store: DocStore, env: Env, now: Date, fetchImpl?: typeof fetch): Promise<number> {
+  const link = await loadLink(store, env);
+  if (link.mode !== "polling") return 0;
+  const r = await tgApi<{ update_id: number }[]>(env, "getUpdates", { offset: link.updateOffset ?? undefined, timeout: 0, limit: 20, allowed_updates: ["message"] }, fetchImpl);
+  if (!r.ok || !r.result?.length) return 0;
+  let n = 0;
+  for (const u of r.result) {
+    // Advance the offset first: a failing update must not block every later one.
+    await saveLink(store, env, { updateOffset: u.update_id + 1 });
+    try {
+      await handleUpdate(store, env, u, now, fetchImpl);
+      n++;
+    } catch (e) {
+      console.error("telegram update failed", e instanceof Error ? e.name : "unknown");
+    }
+  }
+  return n;
+}
+
 // ───────────────────────── Cron: morning message + outbox ─────────────────────────
 
 const OUTBOX_MAX_AGE_MS = 48 * 3_600_000;
@@ -172,8 +216,9 @@ const OUTBOX_MAX_AGE_MS = 48 * 3_600_000;
  */
 export async function telegramTick(store: DocStore, env: Env, now: Date, fetchImpl?: typeof fetch): Promise<string | null> {
   if (!telegramConfigured(env)) return null;
+  const polled = await pollUpdates(store, env, now, fetchImpl);
   const link = await loadLink(store, env);
-  if (!link.chatId) return null;
+  if (!link.chatId) return polled ? `polled ${polled}` : null;
   if (!tgAwake(vnParts(now).hour)) return "quiet";
   const uid = env.OWNER_UID;
   const today = vnDateOf(now);

@@ -1608,21 +1608,27 @@ route("GET", "/api/stats", async (c) => {
 
 route("GET", "/api/telegram/status", async (c) => {
   const l = await tg.loadLink(c.store, c.env);
-  return json({ configured: tg.telegramConfigured(c.env), linked: !!l.chatId, linkedAt: l.linkedAt, botUsername: l.botUsername, lastDailyDate: l.lastDailyDate, lastError: l.lastError });
+  return json({ configured: tg.telegramConfigured(c.env), linked: !!l.chatId, linkedAt: l.linkedAt, botUsername: l.botUsername, lastDailyDate: l.lastDailyDate, lastError: l.lastError, mode: l.mode });
 });
 
-/** Registers the webhook (idempotent) and issues a one-time code, valid 15 minutes, for /start. */
+/** "Kiểm tra lại": in polling mode, read the messages sent to the bot now instead of at the next cron tick. */
+route("POST", "/api/telegram/poll", async (c) => {
+  const handled = tg.telegramConfigured(c.env) ? await tg.pollUpdates(c.store, c.env, c.now, c.fetchImpl) : 0;
+  const l = await tg.loadLink(c.store, c.env);
+  return json({ handled, linked: !!l.chatId });
+});
+
+/** Sets up delivery (webhook, else polling) and issues a one-time code, valid 15 minutes, for /start. */
 route("POST", "/api/telegram/link", async (c) => {
   if (!tg.telegramConfigured(c.env)) throw new HttpError(503, "telegram_disabled", "Chưa đặt secret TELEGRAM_BOT_TOKEN trên Worker");
   const me = await tg.tgApi<{ username?: string }>(c.env, "getMe", {}, c.fetchImpl);
   if (!me.ok || !me.result?.username) throw new HttpError(502, "telegram_token", `Telegram không nhận token: ${me.description ?? "lỗi"}`);
-  const hook = await tg.tgApi(c.env, "setWebhook", { url: `${c.url.origin}/api/telegram/webhook`, secret_token: await tg.webhookSecret(c.env), allowed_updates: ["message"], drop_pending_updates: true }, c.fetchImpl);
-  if (!hook.ok) throw new HttpError(502, "telegram_webhook", `Không đăng ký được webhook: ${hook.description ?? "lỗi"}`);
+  const delivery = await tg.setupDelivery(c.store, c.env, c.url.origin, c.fetchImpl);
   const code = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(36).padStart(2, "0")).join("").slice(0, 16);
   const expiresAt = new Date(c.now.getTime() + 15 * 60_000).toISOString();
   await tg.saveLink(c.store, c.env, { botUsername: me.result.username, pendingCode: code, codeExpiresAt: expiresAt });
   await c.store.commit([audit("owner", "telegram_link_code", null, me.result.username, c.now)]);
-  return json({ botUsername: me.result.username, code, expiresAt, deepLink: `https://t.me/${me.result.username}?start=${code}` });
+  return json({ botUsername: me.result.username, code, expiresAt, deepLink: `https://t.me/${me.result.username}?start=${code}`, mode: delivery.mode, reason: delivery.reason });
 });
 
 route("DELETE", "/api/telegram/link", async (c) => {
