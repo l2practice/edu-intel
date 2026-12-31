@@ -1,5 +1,4 @@
 import {
-  type AiSourceDoc,
   parseShortMessage,
   splitDocKind,
   hostAllowed,
@@ -10,14 +9,10 @@ import {
   schoolYearOf,
   DnuTaxonomy,
   groupOfTopic,
-  AssistantOutput,
   aggregateSync,
-  assistantResponseSchema,
-  buildAssistantPrompt,
   canSpend,
   desiredReminders,
   emptyCounter,
-  estimateTokens,
   type Evidence,
   type Item,
   keywordRank,
@@ -25,7 +20,6 @@ import {
   tooOld,
   type LegalEvent,
   type Notification,
-  parseModelJson,
   planReminders,
   type Preferences,
   PrivateDocument,
@@ -35,14 +29,12 @@ import {
   SCHEMA_VERSION,
   SEED_SOURCES,
   Source,
-  SYSTEM_INSTRUCTION,
   type SourceState,
   type SyncStatus,
   sha256Hex,
   type Task,
   TaskInput,
   type UsageCounter,
-  validateAssistant,
   validateUpload,
   vnDateOf,
   addDays,
@@ -65,7 +57,7 @@ import { decryptSecret, encryptSecret, hmacSign, hmacVerify } from "./crypto";
 import { buildDigest } from "./digest";
 import * as drive from "./drive";
 import type { Env } from "./env";
-import { analyzeItems, analyzePdf, classifyTitles, extractDocument, geminiCall, geminiError, resolveRelay, quotaPolicy, resolveAi, saveAiSettings, sourceDocFor, validateModel } from "./gemini";
+import { analyzeItems, analyzePdf, classifyTitles, extractDocument, resolveRelay, quotaPolicy, resolveAi, saveAiSettings, validateModel } from "./gemini";
 import { isLocalFile, isLocalSession, localDelete, localGet, localPut, localStart } from "./localFiles";
 import { safeFetchPdf } from "./fetcher";
 import { discoverSource } from "./discoverSource";
@@ -74,6 +66,7 @@ import { emptyState } from "./ingest";
 import { loadTaxonomy, TAXONOMY_DOC } from "./taxonomy";
 import { adapterSupported, loadPrefs, loadSources, processSource, ruleFromPrefs, snapshotInvalidateOp, snapshotOps, sourceSync } from "./scheduler";
 import { memo } from "./memo";
+import { ask } from "./assistant";
 import * as tg from "./telegram";
 import { COL, type DocStore, type WriteOp } from "./store/types";
 
@@ -711,28 +704,7 @@ route("POST", "/api/ai/analyze", async (c, _p, uid) => {
 
 route("POST", "/api/assistant", async (c) => {
   const b = z.object({ question: z.string().min(3).max(1000) }).parse(await readJson(c.req));
-  // Retrieval over authorised public items only (private DNU docs are never included here).
-  const pool = await c.store.query<Item>(COL.items, { orderBy: [{ field: "collectedAt", dir: "desc" }], limit: 300 });
-  const ranked = keywordRank(b.question, pool.map((i) => ({ ...i, text: `${i.excerpt ?? ""} ${i.legal?.identity.number ?? ""} ${i.topics.join(" ")}` })), 6);
-  const docs: AiSourceDoc[] = await Promise.all(ranked.map((i) => sourceDocFor(c.store, i)));
-  const retrieved = ranked.map((i) => ({ itemId: i.id, title: i.title, url: i.canonicalUrl }));
-  const cfg = await resolveAi(c.store, c.env);
-  if (!cfg.ok || !docs.length) return json({ mode: "retrieval_only", reason: !cfg.ok ? cfg.reason : "Không tìm thấy tài liệu liên quan", retrieved, answer: null });
-  const prompt = buildAssistantPrompt(b.question, docs);
-  const policy = quotaPolicy(c.env);
-  const counter = (await c.store.get<UsageCounter>(COL.usage, emptyCounter(policy, c.now).id))?.data ?? null;
-  const est = estimateTokens(SYSTEM_INSTRUCTION + prompt);
-  const d = canSpend(counter, policy, est, c.now);
-  if (!d.ok) return json({ mode: "retrieval_only", reason: `Đã dừng để giữ hạn mức (${d.reason})`, retrieved, answer: null });
-  const next: UsageCounter = { ...(counter ?? emptyCounter(policy, c.now)), calls: (counter?.calls ?? 0) + 1, estInputTokens: (counter?.estInputTokens ?? 0) + est };
-  await c.store.commit([{ type: "set", col: COL.usage, id: next.id, data: next as unknown as Record<string, unknown> }]);
-  const r = await geminiCall(cfg, c.fetchImpl ?? fetch, `models/${encodeURIComponent(cfg.model)}:generateContent`, JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] }, contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", responseSchema: assistantResponseSchema(), temperature: 0.2, maxOutputTokens: 8192 } }));
-  if (!r.ok) return json({ mode: "retrieval_only", reason: r.status === 429 ? "Gemini đang giới hạn tốc độ (429)" : await geminiError(r), retrieved, answer: null });
-  const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string }[] } }[] };
-  const parsed = AssistantOutput.safeParse(parseModelJson(j.candidates?.[0]?.content?.parts?.filter((p) => !(p as { thought?: boolean }).thought).map((p) => p.text ?? "").join("") ?? ""));
-  if (!parsed.success) return json({ mode: "retrieval_only", reason: "Kết quả AI sai định dạng", retrieved, answer: null });
-  const v = validateAssistant(parsed.data, docs);
-  return json({ mode: "ai", retrieved, answer: v.output, droppedUnverifiedClaims: v.dropped });
+  return json(await ask(c.store, c.env, c.now, b.question, c.fetchImpl));
 });
 
 // ───────────────────────── Preferences & audit ─────────────────────────
