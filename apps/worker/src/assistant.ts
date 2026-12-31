@@ -34,7 +34,7 @@ export type AskResult =
 const DNU_PREFIX = "dnu_";
 
 /** Text an authorised DNU document contributes to the AI: only its stored fields, never the file. */
-function dnuSource(d: PrivateDocument, appUrl: string): AiSourceDoc {
+export function dnuSource(d: PrivateDocument, appUrl: string): AiSourceDoc {
   const text = [
     d.number && `Số: ${d.number}`,
     (d.issuer ?? d.unit) && `Nơi ban hành: ${d.issuer ?? d.unit}`,
@@ -84,21 +84,29 @@ export async function ask(store: DocStore, env: Env, now: Date, question: string
   const cfg = await resolveAi(store, env);
   if (!cfg.ok || !sources.length) return { mode: "retrieval_only", reason: !cfg.ok ? cfg.reason : "Không tìm thấy tài liệu liên quan", retrieved, answer: null };
 
-  const prompt = buildAssistantPrompt(question, sources);
+  const g = await callGeminiJson(store, env, now, buildAssistantPrompt(question, sources), assistantResponseSchema(), fetchImpl);
+  if (!g.ok) return { mode: "retrieval_only", reason: g.reason, retrieved, answer: null };
+  const parsed = AssistantOutput.safeParse(g.json);
+  if (!parsed.success) return { mode: "retrieval_only", reason: "Kết quả AI sai định dạng", retrieved, answer: null };
+  const v = validateAssistant(parsed.data, sources);
+  return { mode: "ai", retrieved, answer: v.output, droppedUnverifiedClaims: v.dropped };
+}
+
+/** One quota-guarded Gemini JSON call (structured output). The key never enters the prompt. */
+export async function callGeminiJson(store: DocStore, env: Env, now: Date, prompt: string, schema: unknown, fetchImpl?: typeof fetch): Promise<{ ok: true; json: unknown; model: string } | { ok: false; reason: string }> {
+  const cfg = await resolveAi(store, env);
+  if (!cfg.ok) return { ok: false, reason: cfg.reason };
   const policy = quotaPolicy(env);
   const counter = (await store.get<UsageCounter>(COL.usage, emptyCounter(policy, now).id))?.data ?? null;
   const est = estimateTokens(SYSTEM_INSTRUCTION + prompt);
   const d = canSpend(counter, policy, est, now);
-  if (!d.ok) return { mode: "retrieval_only", reason: `Đã dừng để giữ hạn mức (${d.reason})`, retrieved, answer: null };
+  if (!d.ok) return { ok: false, reason: `Đã dừng để giữ hạn mức (${d.reason})` };
   const next: UsageCounter = { ...(counter ?? emptyCounter(policy, now)), calls: (counter?.calls ?? 0) + 1, estInputTokens: (counter?.estInputTokens ?? 0) + est };
   await store.commit([{ type: "set", col: COL.usage, id: next.id, data: next as unknown as Record<string, unknown> }]);
-  const r = await geminiCall(cfg, fetchImpl ?? fetch, `models/${encodeURIComponent(cfg.model)}:generateContent`, JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] }, contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", responseSchema: assistantResponseSchema(), temperature: 0.2, maxOutputTokens: 8192 } }));
-  if (!r.ok) return { mode: "retrieval_only", reason: r.status === 429 ? "Gemini đang giới hạn tốc độ (429)" : await geminiError(r), retrieved, answer: null };
+  const r = await geminiCall(cfg, fetchImpl ?? fetch, `models/${encodeURIComponent(cfg.model)}:generateContent`, JSON.stringify({ systemInstruction: { parts: [{ text: SYSTEM_INSTRUCTION }] }, contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", responseSchema: schema, temperature: 0.2, maxOutputTokens: 8192 } }));
+  if (!r.ok) return { ok: false, reason: r.status === 429 ? "Gemini đang giới hạn tốc độ (429)" : await geminiError(r) };
   const j = (await r.json()) as { candidates?: { content?: { parts?: { text?: string; thought?: boolean }[] } }[] };
-  const parsed = AssistantOutput.safeParse(parseModelJson(j.candidates?.[0]?.content?.parts?.filter((x) => !x.thought).map((x) => x.text ?? "").join("") ?? ""));
-  if (!parsed.success) return { mode: "retrieval_only", reason: "Kết quả AI sai định dạng", retrieved, answer: null };
-  const v = validateAssistant(parsed.data, sources);
-  return { mode: "ai", retrieved, answer: v.output, droppedUnverifiedClaims: v.dropped };
+  return { ok: true, json: parseModelJson(j.candidates?.[0]?.content?.parts?.filter((x) => !x.thought).map((x) => x.text ?? "").join("") ?? ""), model: cfg.model };
 }
 
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);

@@ -13,6 +13,9 @@ import {
   parseCommand,
   parseTelegramUpdate,
   periodOf,
+  planTelegram,
+  planWeek,
+  GOAL_AREA_LABEL,
   type PrivateDocument,
   type StatsRange,
   statsMessage,
@@ -25,6 +28,7 @@ import {
 } from "@eduintel/shared";
 import { aiAnswerTelegram, ask } from "./assistant";
 import { hmacSign } from "./crypto";
+import { goalMatches, type GoalView, loadOrientation, type StoredOrientation } from "./plan";
 import type { Env } from "./env";
 import { loadSources } from "./scheduler";
 import { COL, type DocStore } from "./store/types";
@@ -162,6 +166,16 @@ export async function handleUpdate(store: DocStore, env: Env, update: unknown, n
     case "tuan":
     case "thang":
       return reply(statsMessage(await statsFor(store, env, now, cmd === "tuan" ? "week" : "month"), env.APP_URL ?? null));
+    case "plan":
+    case "kehoach": {
+      const tasks = await openTasksOf(store, uid);
+      return reply(planTelegram(planWeek({ today, tasks, now }), await maskedTaskIds(store, uid, tasks)));
+    }
+    case "muctieu": {
+      const month = today.slice(0, 7);
+      const [views, ai] = await Promise.all([goalMatches(store, env, now, month), loadOrientation(store, uid, month)]);
+      return reply(goalsTelegram(views, ai, env.APP_URL ?? null));
+    }
     case "start":
     case "help":
     case "trogiup":
@@ -173,6 +187,20 @@ export async function handleUpdate(store: DocStore, env: Env, update: unknown, n
       return reply(r.mode === "data" ? dataAnswerTelegram(r.data, today, env.APP_URL ?? null) : aiAnswerTelegram(r));
     }
   }
+}
+
+/** /muctieu: each goal with this month's AI steps (if generated) and what was found for it. */
+function goalsTelegram(views: GoalView[], ai: StoredOrientation | null, appUrl: string | null): string {
+  if (!views.length) return `Chưa có mục tiêu nào. Thêm mục tiêu trong EduIntel → Công việc → Kế hoạch & định hướng.${appUrl ? `\n<a href="${tgEsc(new URL("ke-hoach", appUrl).toString())}">Mở trang</a>` : ""}`;
+  const lines = ["🎯 <b>Mục tiêu & định hướng tháng này</b>"];
+  for (const v of views) {
+    lines.push(`\n<b>${tgEsc(v.goal.title)}</b> <i>(${GOAL_AREA_LABEL[v.goal.area]})</i>`);
+    const steps = ai?.goals.find((g) => g.goalId === v.goal.id)?.steps ?? [];
+    for (const s of steps) lines.push(`• ${tgEsc(s.text)}`);
+    lines.push(`<i>${v.items.length} tin/văn bản liên quan · ${v.docs.length} công văn · ${v.tasks.open.length} việc đang mở · ${v.tasks.doneInMonth} việc đã xong tháng này</i>`);
+  }
+  if (!ai) lines.push("\n<i>Chưa tạo định hướng AI cho tháng này — bấm “Tạo định hướng tháng” trong app.</i>");
+  return lines.join("\n").slice(0, 4000);
 }
 
 // ───────────────────────── Polling fallback ─────────────────────────

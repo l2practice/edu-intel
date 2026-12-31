@@ -1,5 +1,6 @@
 import {
   parseShortMessage,
+  GoalList,
   splitDocKind,
   hostAllowed,
   isOwnSource,
@@ -68,6 +69,7 @@ import { adapterSupported, loadPrefs, loadSources, processSource, ruleFromPrefs,
 import { memo } from "./memo";
 import { ask } from "./assistant";
 import * as tg from "./telegram";
+import * as plan from "./plan";
 import { COL, type DocStore, type WriteOp } from "./store/types";
 
 /** Shared, stale-tolerant reads are reused for 3 minutes within a warm isolate (see memo.ts). */
@@ -1574,6 +1576,39 @@ route("GET", "/api/stats", async (c) => {
   const offset = z.coerce.number().int().min(-24).max(0).catch(0).parse(c.url.searchParams.get("offset") ?? 0);
   const stats = await memo(c.store, `stats:${range}:${offset}`, MEMO_MS, () => tg.statsFor(c.store, c.env, c.now, range, offset));
   return json({ ...stats, asOf: c.now.toISOString() });
+});
+
+// ───────────────────────── Kế hoạch & định hướng ─────────────────────────
+
+route("GET", "/api/plan/week", async (c) => {
+  const capacity = z.coerce.number().int().min(1).max(8).catch(3).parse(c.url.searchParams.get("capacity") ?? 3);
+  const weekend = c.url.searchParams.get("weekend") === "1";
+  return json({ plan: await plan.weekPlan(c.store, c.env, c.now, capacity, weekend), asOf: c.now.toISOString() });
+});
+
+route("GET", "/api/goals", async (c, _p, uid) => json({ goals: await plan.loadGoals(c.store, uid) }));
+
+route("PUT", "/api/goals", async (c, _p, uid) => {
+  const b = z.object({ goals: GoalList }).parse(await readJson(c.req));
+  if (new Set(b.goals.map((g) => g.id)).size !== b.goals.length) throw new HttpError(400, "duplicate_goal", "Mục tiêu bị trùng mã");
+  await plan.saveGoals(c.store, uid, b.goals, c.now);
+  await c.store.commit([audit("owner", "goals_update", null, String(b.goals.length), c.now)]);
+  return json({ goals: b.goals });
+});
+
+const MonthParam = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
+
+route("GET", "/api/orientation", async (c, _p, uid) => {
+  const month = MonthParam.catch(vnDateOf(c.now).slice(0, 7)).parse(c.url.searchParams.get("month"));
+  const [goals, ai] = await Promise.all([plan.goalMatches(c.store, c.env, c.now, month), plan.loadOrientation(c.store, uid, month)]);
+  return json({ month, goals, ai, asOf: c.now.toISOString() });
+});
+
+route("POST", "/api/orientation/generate", async (c) => {
+  const b = z.object({ month: MonthParam }).parse(await readJson(c.req));
+  const r = await plan.generateOrientation(c.store, c.env, c.now, b.month, c.fetchImpl);
+  if (!r.ok) throw new HttpError(409, "orientation_unavailable", r.reason);
+  return json(r.orientation);
 });
 
 // ───────────────────────── Telegram bot ─────────────────────────

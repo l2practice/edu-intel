@@ -15,6 +15,7 @@ import { GlancePage } from "./pages/glance";
 import { AdmissionsPage, ArchivePage, DongNaiPage, NewsPage, PolicyPage, SavedPage } from "./pages/lists";
 import { MatrixPage } from "./pages/matrix";
 import { SummaryPage } from "./pages/summary";
+import { PlanPage } from "./pages/plan";
 import { AiQuotaPage, LogsPage, SettingsPage, SourceHealthPage, SourcesPage } from "./pages/system";
 import { AssistantPage, ChangesPage, DashboardPage, NotificationsPage, TasksPage } from "./pages/work";
 
@@ -170,6 +171,7 @@ export function App() {
             <Route path="/" element={<GlancePage />} />
             <Route path="/dashboard" element={<DashboardPage />} />
             <Route path="/tong-hop" element={<SummaryPage />} />
+            <Route path="/ke-hoach" element={<PlanPage />} />
             <Route path="/tin-giao-duc" element={<NewsPage />} />
             <Route path="/chinh-sach" element={<PolicyPage />} />
             <Route path="/dong-nai" element={<DongNaiPage />} />
