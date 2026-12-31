@@ -1,6 +1,7 @@
 import {
   parseShortMessage,
   GoalList,
+  previousWeek,
   splitDocKind,
   hostAllowed,
   isOwnSource,
@@ -70,6 +71,7 @@ import { memo } from "./memo";
 import { ask } from "./assistant";
 import * as tg from "./telegram";
 import * as plan from "./plan";
+import * as weekly from "./weekly";
 import { COL, type DocStore, type WriteOp } from "./store/types";
 
 /** Shared, stale-tolerant reads are reused for 3 minutes within a warm isolate (see memo.ts). */
@@ -1609,6 +1611,33 @@ route("POST", "/api/orientation/generate", async (c) => {
   const r = await plan.generateOrientation(c.store, c.env, c.now, b.month, c.fetchImpl);
   if (!r.ok) throw new HttpError(409, "orientation_unavailable", r.reason);
   return json(r.orientation);
+});
+
+// ───────────────────────── Bản tin tuần (AI) ─────────────────────────
+
+const WeekParam = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+route("GET", "/api/weekly", async (c, _p, uid) => {
+  const from = WeekParam.catch(previousWeek(vnDateOf(c.now)).from).parse(c.url.searchParams.get("from"));
+  const stored = await weekly.loadWeekly(c.store, uid, from);
+  return json({ from, to: addDays(from, 6), digest: stored?.status === "ok" ? stored : null, failure: stored?.status === "failed" ? stored : null, asOf: c.now.toISOString() });
+});
+
+route("POST", "/api/weekly/generate", async (c) => {
+  const b = z.object({ from: WeekParam }).parse(await readJson(c.req));
+  if (new Date(`${b.from}T00:00:00Z`).getUTCDay() !== 1) throw new HttpError(400, "not_monday", "Tuần phải bắt đầu từ thứ Hai");
+  const r = await weekly.generateWeekly(c.store, c.env, c.now, b.from, c.fetchImpl);
+  if (!r.ok) throw new HttpError(409, "weekly_unavailable", r.reason);
+  return json(r.digest);
+});
+
+route("POST", "/api/weekly/send", async (c, _p, uid) => {
+  const b = z.object({ from: WeekParam }).parse(await readJson(c.req));
+  const stored = await weekly.loadWeekly(c.store, uid, b.from);
+  if (stored?.status !== "ok") throw new HttpError(404, "weekly_missing", "Chưa có bản tin cho tuần này");
+  const r = await weekly.sendWeekly(c.store, c.env, stored, c.fetchImpl);
+  if (!r.ok) throw new HttpError(409, "telegram_failed", r.description ?? "Gửi thất bại");
+  return json({ ok: true });
 });
 
 // ───────────────────────── Telegram bot ─────────────────────────

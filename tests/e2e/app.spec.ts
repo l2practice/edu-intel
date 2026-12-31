@@ -293,3 +293,11 @@ test("Kế hoạch: 7-day plan renders; a goal can be added and shows what was f
   await expect(page.getByText("Tin & văn bản liên quan")).toBeVisible();
   await expect(page.getByRole("button", { name: "Tạo định hướng tháng" })).toBeVisible();
 });
+
+test("Tổng hợp: weekly AI digest card explains itself and offers to generate", async ({ page }) => {
+  await enterDemo(page);
+  await page.evaluate(() => { history.pushState({}, "", `${location.pathname.replace(/\/[^/]*$/, "")}/tong-hop`); dispatchEvent(new PopStateEvent("popstate")); });
+  await expect(page.getByRole("heading", { name: "Bản tin tuần (AI chấm điểm)" })).toBeVisible();
+  await expect(page.getByText("Chưa có bản tin cho tuần này")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Tạo bản tin tuần này" })).toBeVisible();
+});

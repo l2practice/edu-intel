@@ -1,10 +1,11 @@
-import type { Count, Stats } from "@eduintel/shared";
-import { useQuery } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { addDays, type Count, previousWeek, type Stats, vnDateOf, WEEKLY_THRESHOLD, type WeeklyDigest, type WeeklyEntry } from "@eduintel/shared";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ChevronLeft, ChevronRight, Send, Sparkles } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { Button, Card, EmptyState, ErrorState, PageHeader, PriorityTag, Skeleton, StatTile } from "../components/ui";
-import { get } from "../lib/api";
+import { Badge, Button, Card, EmptyState, ErrorState, PageHeader, PriorityTag, Skeleton, StatTile } from "../components/ui";
+import { ApiError, get, post } from "../lib/api";
+import { appNow } from "../lib/clock";
 
 type Range = "week" | "month" | "school_year";
 type StatsView = Stats & { asOf: string; truncated: { docs: boolean; items: boolean } };
@@ -82,7 +83,7 @@ export function SummaryPage() {
   const s = q.data;
   return (
     <>
-      <PageHeader title="Tổng hợp" subtitle="Số liệu đếm trực tiếp từ dữ liệu đã lưu — công văn DNU, hạn công việc, tin và văn bản thu thập. Không dùng AI." loadedAt={s?.asOf ?? null} />
+      <PageHeader title="Tổng hợp" subtitle="Số liệu đếm trực tiếp từ dữ liệu đã lưu — công văn DNU, hạn công việc, tin và văn bản thu thập (không dùng AI). Bản tin tuần cuối trang do AI chấm điểm." loadedAt={s?.asOf ?? null} />
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <div className="flex gap-1" role="radiogroup" aria-label="Khoảng thời gian">
           {RANGES.map(([k, label]) => (
@@ -145,6 +146,77 @@ export function SummaryPage() {
           </div>
         </div>
       )}
+      <div className="mt-4"><WeeklyCard /></div>
     </>
+  );
+}
+
+const KIND_TITLE: Record<WeeklyEntry["kind"], string> = { legal: "Văn bản pháp luật", news: "Tin giáo dục", university_notice: "Các trường" };
+
+/** Bản tin tuần (AI): last week's public items scored for an English Teacher Education lecturer. */
+function WeeklyCard() {
+  const qc = useQueryClient();
+  const last = previousWeek(vnDateOf(appNow())).from;
+  const [from, setFrom] = useState(last);
+  const q = useQuery({ queryKey: ["weekly", from], queryFn: () => get<{ from: string; to: string; digest: WeeklyDigest | null; failure: { reason: string; lastAttemptAt: string } | null }>(`/api/weekly?from=${from}`) });
+  const gen = useMutation({ mutationFn: () => post<WeeklyDigest>("/api/weekly/generate", { from }), onSuccess: () => qc.invalidateQueries({ queryKey: ["weekly", from] }) });
+  const send = useMutation({ mutationFn: () => post<{ ok: true }>("/api/weekly/send", { from }) });
+  const d = q.data?.digest;
+  return (
+    <Card>
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <h2 className="font-semibold text-navy">Bản tin tuần (AI chấm điểm)</h2>
+        <div className="ml-auto flex items-center gap-1">
+          <Button ariaLabel="Tuần trước đó" onClick={() => setFrom(addDays(from, -7))}><ChevronLeft size={16} aria-hidden /></Button>
+          <span className="px-2 text-sm">{dm(from)} – {dm(addDays(from, 6))}</span>
+          <Button ariaLabel="Tuần sau" disabled={from >= last} onClick={() => setFrom(addDays(from, 7))}><ChevronRight size={16} aria-hidden /></Button>
+        </div>
+      </div>
+      <p className="mb-3 text-sm text-muted">Mỗi sáng thứ Hai (khi AI đang bật), AI chấm 0–10 các tin và văn bản công khai của tuần trước theo mức liên quan tới giảng viên Sư phạm tiếng Anh, gộp tin trùng sự việc, giữ tin từ {WEEKLY_THRESHOLD} điểm và gửi qua Telegram. Chỉ dùng tin công khai — không gửi công văn DNU. Mỗi bản tin tốn 1 lượt AI.</p>
+      {q.isLoading ? <Skeleton lines={3} /> : q.isError ? <ErrorState error={q.error} retry={() => void q.refetch()} /> : (
+        <>
+          <div className="mb-3 flex flex-wrap gap-2">
+            <Button variant={d ? "secondary" : "primary"} onClick={() => gen.mutate()} disabled={gen.isPending}><Sparkles size={16} aria-hidden /> {gen.isPending ? "Đang chấm điểm…" : d ? "Tạo lại bản tin" : "Tạo bản tin tuần này"}</Button>
+            {d && <Button onClick={() => send.mutate()} disabled={send.isPending}><Send size={16} aria-hidden /> {send.isSuccess ? "Đã gửi Telegram" : "Gửi qua Telegram"}</Button>}
+          </div>
+          {gen.isError && <p className="mb-2 text-sm text-bad">{gen.error instanceof ApiError ? gen.error.message : "Lỗi"}</p>}
+          {send.isError && <p className="mb-2 text-sm text-bad">{send.error instanceof ApiError ? send.error.message : "Lỗi"}</p>}
+          {!d && q.data?.failure && !gen.isError && <p className="mb-2 text-sm text-warn">Lần tạo tự động gần nhất không thành công: {q.data.failure.reason}</p>}
+          {!d ? <EmptyState title="Chưa có bản tin cho tuần này">Bấm “Tạo bản tin tuần này”, hoặc chờ sáng thứ Hai.</EmptyState> : (
+            <>
+              <p className="mb-2 text-xs text-muted">AI chấm {d.scored}/{d.candidates} tin lúc {new Date(d.generatedAt).toLocaleString("vi-VN")} · giữ {d.entries.length} tin{d.dropped ? ` · bỏ ${d.dropped} tóm tắt có trích dẫn không khớp nguồn` : ""}.</p>
+              {d.entries.length === 0 ? <p className="text-sm">Tuần này không có tin nào đạt ngưỡng liên quan.</p> : (
+                <div className="grid gap-4">
+                  {(Object.keys(KIND_TITLE) as WeeklyEntry["kind"][]).map((k) => {
+                    const es = d.entries.filter((e) => e.kind === k);
+                    if (!es.length) return null;
+                    return (
+                      <section key={k}>
+                        <h3 className="mb-1 text-sm font-semibold text-navy">{KIND_TITLE[k]}</h3>
+                        <ul className="grid gap-3">
+                          {es.map((e) => (
+                            <li key={e.itemId} className="rounded-xl border border-line p-3 text-sm">
+                              <div className="flex items-start gap-2">
+                                <a className="min-w-0 flex-1 font-medium hover:underline" href={e.url} target="_blank" rel="noreferrer">{e.title}</a>
+                                <Badge tone={e.score >= 8 ? "bad" : "info"}>{Math.round(e.score)}/10</Badge>
+                              </div>
+                              {e.alsoCovered > 0 && <div className="text-xs text-muted">+{e.alsoCovered} nguồn khác cùng đưa tin</div>}
+                              {e.summary && <p className="mt-1">{e.summary.text}{e.summary.evidence[0] && <span className="block text-xs italic text-muted">“{e.summary.evidence[0].quote}”</span>}</p>}
+                              {e.why && <p className="mt-1 text-muted"><b>Vì sao liên quan:</b> {e.why}</p>}
+                              {e.action && <p className="mt-1">👉 {e.action}</p>}
+                              {!e.summary && <p className="mt-1 text-xs text-muted">Lý do chấm điểm: {e.reason}</p>}
+                            </li>
+                          ))}
+                        </ul>
+                      </section>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+        </>
+      )}
+    </Card>
   );
 }

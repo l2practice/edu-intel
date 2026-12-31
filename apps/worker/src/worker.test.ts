@@ -1376,3 +1376,40 @@ describe("Kế hoạch & định hướng: goals, related records, AI steps only
     expect(sent.at(-1)).toContain("Kế hoạch");
   });
 });
+
+describe("Bản tin tuần: Monday cron scores last week's public items and pushes once to Telegram", () => {
+  it("generates with one AI call, drops summaries quoting another source, sends once", async () => {
+    const store = new MemoryStore();
+    const monday = new Date("2027-01-04T01:30:00Z"); // 08:30 VN, Monday
+    const mk = (id: string, kind: string, excerpt: string, visibility = "public") => ({ type: "set" as const, col: COL.items, id, data: { v: 1, id, kind, sourceId: "s", alsoSeenIn: [], canonicalUrl: `https://x.vn/${id}`, title: `Tiêu đề ${id}`, excerpt, author: null, contentHash: id, visibility, region: "national", topics: [], relevance: 0.6, publishedAt: null, collectedAt: "2026-12-30T03:00:00Z", lastCheckedAt: null, lastChangedAt: null, aiAnalyzedAt: "x", legal: null, version: 1, analysisId: null } });
+    await store.commit([mk("a", "news", "Bộ GD-ĐT ban hành chuẩn năng lực ngoại ngữ mới cho giáo viên tiếng Anh."), mk("b", "legal", "Thông tư quy định về tuyển sinh."), mk("p", "news", "Tin nội bộ", "private")]);
+    await store.commit([{ type: "set", col: COL.secrets("owner-1"), id: "telegram", data: { chatId: "777", lastDailyDate: "2027-01-04" } }]);
+    let calls = 0;
+    let prompt = "";
+    const sent: string[] = [];
+    const { f } = mockFetch({
+      "https://generativelanguage.googleapis.com/": async (req) => {
+        calls++;
+        prompt = await req.text();
+        return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify({ items: [
+          { itemId: "a", score: 9, reason: "chuẩn GV", topic: "chuẩn ngoại ngữ GV", summary: { text: "Có chuẩn mới", evidence: [{ sourceId: "a", quote: "chuẩn năng lực ngoại ngữ mới cho giáo viên tiếng Anh" }] }, why: "Ảnh hưởng chuẩn đầu ra SP Anh", action: "Rà soát CĐR" },
+          { itemId: "b", score: 7, reason: "tuyển sinh", topic: "tuyển sinh", summary: { text: "Trích sai nguồn", evidence: [{ sourceId: "a", quote: "chuẩn năng lực ngoại ngữ" }] }, why: null, action: null },
+        ] }) }] } }] });
+      },
+      "https://api.telegram.org/": async (req) => (sent.push(((await req.json()) as { text: string }).text), Response.json({ ok: true, result: {} })),
+    });
+    const e = env({ GEMINI_ENABLED: "true", GEMINI_API_KEY: "k", TELEGRAM_BOT_TOKEN: "1:A" });
+    const r = await cronTick(store, e, monday, f);
+    expect(r.weekly).toBe("weekly sent (2)");
+    expect(calls).toBe(1);
+    expect(prompt).not.toContain("Tin nội bộ");
+    const w = (await (await call(store, e, "GET", "/api/weekly?from=2026-12-28")).json()) as { digest: { entries: { itemId: string; summary: unknown }[]; dropped: number } };
+    expect(w.digest.entries.map((x) => [x.itemId, !!x.summary])).toEqual([["a", true], ["b", false]]);
+    expect(w.digest.dropped).toBe(1);
+    expect(sent.at(-1)).toContain("Bản tin tuần 28/12 – 03/01");
+    expect(sent.at(-1)).toContain("Rà soát CĐR");
+    const again = await cronTick(store, e, new Date(monday.getTime() + 600_000), f);
+    expect(again.weekly).toBeNull();
+    expect(calls).toBe(1);
+  });
+});

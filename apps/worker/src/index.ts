@@ -36,7 +36,7 @@ export default {
   async scheduled(_ev: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(
       cronTick(makeStore(env), env, new Date()).then(
-        (r) => console.log(JSON.stringify({ cron: true, leased: r.leased, processed: r.processed.map((p) => `${p.sourceId}:${p.outcome}:${p.itemsNew}`), reminders: r.reminders, ai: r.ai, telegram: r.telegram ?? null })),
+        (r) => console.log(JSON.stringify({ cron: true, leased: r.leased, processed: r.processed.map((p) => `${p.sourceId}:${p.outcome}:${p.itemsNew}`), reminders: r.reminders, ai: r.ai, telegram: r.telegram ?? null, weekly: r.weekly ?? null })),
         (e) => console.error("cron failed", e instanceof Error ? e.name : "unknown"),
       ),
     );
