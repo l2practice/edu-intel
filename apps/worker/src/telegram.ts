@@ -45,6 +45,8 @@ export interface TelegramLink {
   pendingCode: string | null;
   codeExpiresAt: string | null;
   lastDailyDate: string | null;
+  /** Monday of the last weekly digest pushed. */
+  lastWeeklyFrom?: string | null;
   lastError: string | null;
   /**
    * "webhook": Telegram calls the Worker. "polling": Telegram could not reach the Worker's host

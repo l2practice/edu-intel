@@ -19,6 +19,7 @@ import { analyzeItems } from "./gemini";
 import { emptyState, runSource } from "./ingest";
 import { COL, type DocStore, PreconditionFailed, type WriteOp } from "./store/types";
 import { maskedTaskIds, telegramTick } from "./telegram";
+import { weeklyTick } from "./weekly";
 
 export const SUPPORTED_ADAPTERS: Source["adapter"][] = ["rss", "congbao_list", "html_list"];
 /** html_list is only runnable when the source carries a listConfig. */
@@ -215,6 +216,7 @@ export interface CronReport {
   reminders: number;
   ai: string | null;
   telegram?: string | null;
+  weekly?: string | null;
 }
 
 /** One bounded cron tick. Safe to run concurrently (lease) and repeatedly (idempotent). */
@@ -235,6 +237,11 @@ export async function cronTick(store: DocStore, env: Env, now: Date, fetchImpl?:
       report.telegram = await telegramTick(store, env, now, fetchImpl);
     } catch (e) {
       report.telegram = `error ${e instanceof Error ? e.name : "unknown"}`; // never block ingestion/AI
+    }
+    try {
+      report.weekly = await weeklyTick(store, env, now, fetchImpl);
+    } catch (e) {
+      report.weekly = `error ${e instanceof Error ? e.name : "unknown"}`;
     }
     // AI queue: a few relevant, unanalysed public items per tick (quota-guarded inside).
     const candidates = await store.query<Item>(COL.items, { where: [["aiAnalyzedAt", "==", null]], orderBy: [{ field: "collectedAt", dir: "desc" }], limit: 12 });
