@@ -171,7 +171,7 @@ export function answerData(p: ParsedQuestion, x: { today: DateOnly; docs: Privat
     });
     docs = exact.length ? exact : docs.filter((d) => foldVi(`${d.fileName} ${d.subject ?? ""}`).includes(n));
   }
-  if (p.intent === "open_docs") docs = docs.filter((d) => !d.done);
+  if (p.intent === "open_docs") docs = docs.filter((d) => !d.done && !d.reference);
   if (p.terms.length && p.intent !== "lookup") {
     docs = bm25(docs, docText, p.terms, 500).map((h) => h.doc);
   } else {

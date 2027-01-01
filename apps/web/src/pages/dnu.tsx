@@ -1,6 +1,6 @@
-import { diffDays, type DnuTaxonomy, schoolYearLabel, schoolYearOf, schoolYearsUntil, groupWithAttachments, splitDocKind, driveImporterScript, formatDateOnly, formatVnDateTime, type PrivateDocument, relativeVi, type Source, type SourceState, vnDateOf } from "@eduintel/shared";
+import { activeFilters, diffDays, type DnuTaxonomy, DOC_STATE_LABEL, docKind, docQueryFrom, docQueryInto, type DocQuery, docRegisterCsv, docState, docTimeliness, docTone, EMPTY_DOC_QUERY, matchesDocQuery, MESSAGE_DOC_KINDS, schoolYearLabel, schoolYearOf, schoolYearsUntil, groupWithAttachments, splitDocKind, driveImporterScript, formatDateOnly, formatVnDateTime, type PrivateDocument, relativeVi, type Source, type SourceState, vnDateOf } from "@eduintel/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, CheckCircle2, FileText, ChevronDown, ChevronRight, Download, Eye, Link2, Lock, Paperclip, Search, Settings2, Sparkles, Upload } from "lucide-react";
+import { AlertCircle, CheckCircle2, FileSpreadsheet, FileText, SlidersHorizontal, ChevronDown, ChevronRight, Download, Eye, Link2, Lock, Paperclip, Search, Settings2, Sparkles, Upload } from "lucide-react";
 import { PdfViewer } from "../components/PdfViewer";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -48,7 +48,13 @@ export function DnuDocsPage() {
   const connect = useMutation({ mutationFn: () => post<{ url: string }>("/api/drive/connect"), onSuccess: (r) => { window.location.href = r.url; } });
   const [classification, setClassification] = useState<keyof typeof CLASS_LABEL>("internal");
   const [uploads, setUploads] = useState<UploadState[]>([]);
-  const [filter, setFilter] = useState("");
+  // Tìm kiếm theo trường (số, trích yếu, loại, nơi ban hành, người ký, khoảng ngày, trạng thái, hạn), kept in the URL.
+  const dq = docQueryFrom(sp);
+  const setDq = (x: Partial<DocQuery>) => setSp((p) => docQueryInto(p, { ...docQueryFrom(p), ...x }), { replace: true });
+  const [advanced, setAdvanced] = useState(() => activeFilters(dq) > (dq.text ? 1 : 0));
+  // "Mới": received since the previous visit to this page.
+  const [lastVisit] = useState(() => { try { return localStorage.getItem("eduintel:dnu-last-visit"); } catch { return null; } });
+  useEffect(() => { try { localStorage.setItem("eduintel:dnu-last-visit", new Date().toISOString()); } catch { /* ignore */ } }, []);
   const fileRef = useRef<HTMLInputElement>(null);
   const drive = q.data?.drive;
   // Files received on Zalo without a Drive link go through the owner's Apps Script (same folder,
@@ -152,8 +158,17 @@ export function DnuDocsPage() {
   const all = q.data?.docs ?? [];
   const docs = all
     .filter((d) => group === "all" || (group === "none" ? !labels.includes(d.category ?? "") : d.category === group))
-    .filter((d) => !hideDone || !d.done)
-    .filter((d) => !filter || `${d.fileName} ${d.subject ?? ""} ${d.category ?? ""} ${d.topic ?? ""} ${d.extraction?.topic ?? ""} ${d.unit ?? ""} ${d.number ?? ""}`.toLowerCase().includes(filter.toLowerCase()));
+    .filter((d) => !hideDone || docState(d) === "open")
+    .filter((d) => matchesDocQuery(d, dq, today));
+  const kinds = [...new Set([...MESSAGE_DOC_KINDS, ...all.map(docKind).filter((k): k is string => !!k)])].sort((a, b) => a.localeCompare(b, "vi"));
+  const exportCsv = () => {
+    const blob = new Blob([docRegisterCsv(docs)], { type: "text/csv;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `so-cong-van-den-${year === "all" ? "tat-ca" : year}${groupDef ? `-${groupDef.id}` : ""}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
 
   const entries = groupWithAttachments(docs);
   const countIn = (pred: (d: PrivateDocument) => boolean) => groupWithAttachments(all.filter(pred)).length;
@@ -258,7 +273,7 @@ export function DnuDocsPage() {
                   <Button variant="ghost" onClick={() => void readAll()} disabled={!!reading}><FileText size={16} aria-hidden /> {reading ?? `Đọc chữ ${toRead.length} văn bản còn thiếu`}</Button>
                 </Tip>
               )}
-              <label className="ml-auto flex items-center gap-1.5 text-sm"><input type="checkbox" className="h-4 w-4" checked={hideDone} onChange={(e) => setHideDone(e.target.checked)} /> Ẩn đã xử lý</label>
+              <label className="ml-auto flex items-center gap-1.5 text-sm"><input type="checkbox" className="h-4 w-4" checked={hideDone} onChange={(e) => setHideDone(e.target.checked)} /> Ẩn đã xử lý / chỉ lưu</label>
               {groupDef && (
                 <div role="group" aria-label="Kiểu xem" className="flex overflow-hidden rounded-lg border border-line text-sm">
                   {([[true, "Cây"], [false, "Bảng"]] as const).map(([v, l]) => (
@@ -266,8 +281,13 @@ export function DnuDocsPage() {
                   ))}
                 </div>
               )}
-              <input id="doc-filter" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Lọc theo tên, đơn vị, số…" className="h-10 rounded-lg border border-line bg-card px-3 text-sm" />
+              <input id="doc-filter" type="search" value={dq.text} onChange={(e) => setDq({ text: e.target.value })} placeholder="Tìm trích yếu, số, nơi ban hành, nội dung…" className="h-10 w-64 max-w-full rounded-lg border border-line bg-card px-3 text-sm" />
+              <Button onClick={() => setAdvanced((v) => !v)} aria-expanded={advanced}><SlidersHorizontal size={16} aria-hidden /> Tìm nâng cao{activeFilters(dq) - (dq.text ? 1 : 0) > 0 ? ` (${activeFilters(dq) - (dq.text ? 1 : 0)})` : ""}</Button>
+              <Tip text="Sổ công văn đến của danh sách đang xem (theo năm học, nhóm và bộ lọc), mở bằng Excel" align="right">
+                <Button onClick={exportCsv} disabled={!docs.length}><FileSpreadsheet size={16} aria-hidden /> Xuất sổ</Button>
+              </Tip>
             </div>
+            {advanced && <AdvancedSearch q={dq} set={setDq} kinds={kinds} />}
             <div className="mb-3 flex items-end gap-1 border-b border-line">
             <div role="tablist" aria-label="Nhóm công văn" className="min-w-0 flex-1 overflow-x-auto">
               <div className="flex min-w-max gap-1">
@@ -284,7 +304,7 @@ export function DnuDocsPage() {
             </div>
             {managing && <TaxonomyEditor tax={tax} isDefault={isDefault} docs={all} onClose={() => setManaging(false)} />}
             {q.data?.truncated && <p className="mb-2 text-xs text-warn">Đang hiện 2000 văn bản mới nhất; chọn một năm học để xem đủ.</p>}
-            {docs.length === 0 ? <EmptyState title={year === "all" ? "Chưa có tài liệu" : `Chưa có tài liệu trong ${schoolYearLabel(year).toLowerCase()}`} icon={<Lock size={24} aria-hidden />}>Tài liệu tải lên chỉ bạn xem được. Văn bản các năm trước: chọn năm học ở trên.</EmptyState> : (
+            {docs.length === 0 && activeFilters(dq) > 0 ? <EmptyState title="Không có công văn nào khớp bộ lọc"><Button onClick={() => setDq(EMPTY_DOC_QUERY)}>Xoá bộ lọc</Button></EmptyState> : docs.length === 0 ? <EmptyState title={year === "all" ? "Chưa có tài liệu" : `Chưa có tài liệu trong ${schoolYearLabel(year).toLowerCase()}`} icon={<Lock size={24} aria-hidden />}>Tài liệu tải lên chỉ bạn xem được. Văn bản các năm trước: chọn năm học ở trên.</EmptyState> : (
               <div className="overflow-x-auto rounded-lg border border-line bg-card">
                 <table className="w-full text-sm">
                   <thead>
@@ -300,10 +320,10 @@ export function DnuDocsPage() {
                   {branches
                     ? branches.map((b) => (
                         <TreeBranch key={b.name} name={b.name} count={b.entries.length} open={!collapsed.has(b.name)} onToggle={() => toggleBranch(b.name)}>
-                          {b.entries.map((x) => <DocRow key={x.main.id} d={x.main} attachments={x.attachments} showMove={false} tax={tax} />)}
+                          {b.entries.map((x) => <DocRow key={x.main.id} d={x.main} attachments={x.attachments} showMove={false} tax={tax} isNew={!!lastVisit && x.main.createdAt > lastVisit} />)}
                         </TreeBranch>
                       ))
-                    : entries.map((x) => <DocRow key={x.main.id} d={x.main} attachments={x.attachments} showMove={group === "none"} tax={tax} />)}
+                    : entries.map((x) => <DocRow key={x.main.id} d={x.main} attachments={x.attachments} showMove={group === "none"} tax={tax} isNew={!!lastVisit && x.main.createdAt > lastVisit} />)}
                 </table>
               </div>
             )}
@@ -646,7 +666,69 @@ function TreeBranch({ name, count, open, onToggle, children }: { name: string; c
   );
 }
 
-function DocRow({ d, attachments, showMove, tax }: { d: PrivateDocument; attachments: PrivateDocument[]; showMove: boolean; tax: DnuTaxonomy }) {
+/** Nhật ký xử lý: short dated notes, optional link to what was submitted. */
+function DocLog({ d, onChange }: { d: PrivateDocument; onChange: () => void }) {
+  const [text, setText] = useState("");
+  const [url, setUrl] = useState("");
+  const add = useMutation({ mutationFn: () => post(`/api/docs/${d.id}/log`, { text: text.trim(), url: url.trim() || null }), onSuccess: () => { setText(""); setUrl(""); onChange(); } });
+  const remove = useMutation({ mutationFn: (id: string) => del(`/api/docs/${d.id}/log/${id}`), onSuccess: onChange });
+  const log = d.log ?? [];
+  const inp = "h-10 rounded-lg border border-line bg-bg px-2 text-sm";
+  return (
+    <section aria-label="Nhật ký xử lý" className="rounded-lg border border-line p-3">
+      <h3 className="mb-1 text-sm font-semibold text-navy">Nhật ký xử lý</h3>
+      {d.doneAt && <p className="mb-1 text-xs text-muted">Đánh dấu đã xử lý lúc {formatVnDateTime(d.doneAt)}.</p>}
+      {log.length === 0 ? <p className="mb-2 text-xs text-muted">Chưa có ghi chép. Ghi lại đã làm gì (đã nộp, đã báo cáo, đã họp…) để làm minh chứng về sau.</p> : (
+        <ol className="mb-2 grid gap-1 text-sm">
+          {log.map((l) => (
+            <li key={l.id} className="flex items-start gap-2">
+              <span className="whitespace-nowrap text-xs tabular text-muted">{formatVnDateTime(l.at)}</span>
+              <span className="min-w-0 flex-1">{l.text}{l.url && <> — <a className="text-brand hover:underline" href={l.url} target="_blank" rel="noopener noreferrer">liên kết</a></>}</span>
+              <button type="button" className="text-xs text-muted hover:text-bad" aria-label={`Xoá ghi chép: ${l.text}`} onClick={() => window.confirm("Xoá ghi chép này?") && remove.mutate(l.id)}>Xoá</button>
+            </li>
+          ))}
+        </ol>
+      )}
+      <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (text.trim()) add.mutate(); }}>
+        <input aria-label="Ghi chép xử lý" className={`${inp} min-w-0 flex-[2]`} maxLength={500} value={text} onChange={(e) => setText(e.target.value)} placeholder="vd: Đã nộp đề cương cho Phòng Đào tạo qua email" />
+        <input aria-label="Liên kết (tuỳ chọn)" type="url" className={`${inp} min-w-0 flex-1`} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Liên kết tệp đã nộp (tuỳ chọn)" />
+        <Button type="submit" disabled={!text.trim() || add.isPending}>Ghi</Button>
+      </form>
+      {add.isError && <p className="mt-1 text-xs text-bad">{add.error instanceof ApiError ? add.error.message : "Không ghi được"}</p>}
+    </section>
+  );
+}
+
+function AdvancedSearch({ q, set, kinds }: { q: DocQuery; set: (x: Partial<DocQuery>) => void; kinds: string[] }) {
+  const inp = "h-10 w-full rounded-lg border border-line bg-card px-2 text-sm";
+  return (
+    <div className="mb-3 grid gap-2 rounded-xl border border-line bg-bg p-3 sm:grid-cols-2 lg:grid-cols-4" role="search" aria-label="Tìm kiếm nâng cao">
+      <label className="grid gap-1 text-xs">Số ký hiệu<input className={inp} value={q.number} onChange={(e) => set({ number: e.target.value })} placeholder="vd: 2311 hoặc 45/KH" /></label>
+      <label className="grid gap-1 text-xs">Loại văn bản
+        <select className={inp} value={q.kind} onChange={(e) => set({ kind: e.target.value })}><option value="">Tất cả</option>{kinds.map((k) => <option key={k} value={k}>{k}</option>)}</select>
+      </label>
+      <label className="grid gap-1 text-xs">Nơi ban hành / đơn vị<input className={inp} value={q.issuer} onChange={(e) => set({ issuer: e.target.value })} placeholder="vd: Phòng Đào tạo" /></label>
+      <label className="grid gap-1 text-xs">Người ký<input className={inp} value={q.signatory} onChange={(e) => set({ signatory: e.target.value })} /></label>
+      <label className="grid gap-1 text-xs">Theo ngày
+        <select className={inp} value={q.dateField} onChange={(e) => set({ dateField: e.target.value as DocQuery["dateField"] })}><option value="received">Ngày nhận</option><option value="issued">Ngày ban hành</option></select>
+      </label>
+      <label className="grid gap-1 text-xs">Từ ngày<input type="date" className={inp} value={q.from} onChange={(e) => set({ from: e.target.value })} /></label>
+      <label className="grid gap-1 text-xs">Đến ngày<input type="date" className={inp} value={q.to} onChange={(e) => set({ to: e.target.value })} /></label>
+      <label className="grid gap-1 text-xs">Trạng thái
+        <select className={inp} value={q.state} onChange={(e) => set({ state: e.target.value as DocQuery["state"] })}><option value="all">Tất cả</option>{(Object.keys(DOC_STATE_LABEL) as (keyof typeof DOC_STATE_LABEL)[]).map((k) => <option key={k} value={k}>{DOC_STATE_LABEL[k]}</option>)}</select>
+      </label>
+      <label className="grid gap-1 text-xs">Hạn xử lý
+        <select className={inp} value={q.due} onChange={(e) => set({ due: e.target.value as DocQuery["due"] })}>
+          <option value="any">Tất cả</option><option value="overdue">Đang quá hạn</option><option value="soon">Đến hạn trong 7 ngày</option><option value="has">Có hạn</option><option value="none">Không có hạn</option>
+        </select>
+      </label>
+      <div className="flex items-end sm:col-span-2 lg:col-span-3"><p className="text-xs text-muted">Ô tìm ở trên tìm trong trích yếu, số, nơi ban hành, người ký, ghi chú, tóm tắt AI và nhật ký xử lý — không phân biệt dấu. Bộ lọc nằm trên địa chỉ trang, lưu dấu trang được.</p></div>
+      <div className="flex items-end justify-end"><Button onClick={() => set(EMPTY_DOC_QUERY)}>Xoá bộ lọc</Button></div>
+    </div>
+  );
+}
+
+function DocRow({ d, attachments, showMove, tax, isNew }: { d: PrivateDocument; attachments: PrivateDocument[]; showMove: boolean; tax: DnuTaxonomy; isNew: boolean }) {
   const qc = useQueryClient();
   const [open, setOpen] = useState(false);
   const [view, setView] = useState(false);
@@ -669,6 +751,9 @@ function DocRow({ d, attachments, showMove, tax }: { d: PrivateDocument; attachm
     onSettled: inv,
   });
   const { kind, rest } = splitDocKind(d.subject ?? "");
+  const st = docState(d);
+  const timely = docTimeliness(d);
+  const tone = docTone(d, vnDateOf(appNow()));
   const kindNo = [kind, d.number].filter(Boolean).join(" ");
   // Copies over the AI size limit are kept and linked, but only the owner can read them.
   const needsReading = d.source === "drive_import" && !d.extraction && !d.textRead && d.sizeBytes > AI_READ_LIMIT_BYTES;
@@ -698,7 +783,7 @@ function DocRow({ d, attachments, showMove, tax }: { d: PrivateDocument; attachm
   const today = vnDateOf(appNow());
   return (
     <tbody className="border-b border-line/60 last:border-0">
-      <tr className={`align-top ${d.done ? "text-muted [&_button]:text-muted" : ""}`}>
+      <tr className={`align-top ${tone === "closed" ? "text-muted [&_button]:text-muted" : tone === "overdue" ? "bg-bad-bg/60" : tone === "soon" ? "bg-warn-bg/60" : ""}`}>
         <td className="hidden whitespace-nowrap px-3 py-2 tabular text-muted md:table-cell">{received}</td>
         <td className="hidden whitespace-nowrap px-2 py-2 font-medium md:table-cell"><Tip text={kindNo}><span tabIndex={kind ? 0 : undefined}>{kind && <span className="sr-only">{kind} </span>}{d.number ?? "—"}</span></Tip></td>
         <td className="min-w-0 px-3 py-2 md:px-2">
@@ -706,6 +791,8 @@ function DocRow({ d, attachments, showMove, tax }: { d: PrivateDocument; attachm
           <button type="button" onClick={() => setOpen((o) => !o)} className="text-left hover:text-brand" aria-expanded={open} title="Xem / sửa chi tiết">
             {d.done && <span className="sr-only">Đã xử lý: </span>}{rest || d.fileName}
           </button>
+          {isNew && <span className="ml-1"><Badge tone="info">Mới</Badge></span>}
+          {st === "reference" && <span className="ml-1"><Badge>Chỉ lưu</Badge></span>}
           {attachments.map((a) => (
             <a key={a.id} href={a.driveUrl ?? undefined} target="_blank" rel="noopener noreferrer" className="mt-0.5 flex items-center gap-1 text-xs text-brand hover:underline" title="Mở tệp kèm trên Google Drive">
               <Paperclip size={12} aria-hidden /> {a.fileName}
@@ -720,9 +807,10 @@ function DocRow({ d, attachments, showMove, tax }: { d: PrivateDocument; attachm
         </td>
         <td className={`whitespace-nowrap px-2 py-2 tabular ${!d.deadline ? "text-muted" : d.deadline < today ? "font-medium text-bad" : diffDays(today, d.deadline) <= 3 ? "font-medium text-warn" : ""}`}>
           {d.deadline ? formatDateOnly(d.deadline) : "—"}
-          {d.deadline && (d.done
-            ? <div className="text-xs font-normal text-ok">✓ Đã xong</div>
-            : <div><button type="button" onClick={() => upd.mutate({ done: true })} disabled={upd.isPending} className="mt-1 inline-flex min-h-9 items-center gap-1 rounded-lg border border-line px-2 text-xs font-medium text-ink hover:border-ok hover:text-ok" aria-label={`Đã xong: ${rest || d.fileName}`}><CheckCircle2 size={14} aria-hidden /> Đã xong</button></div>)}
+          {d.deadline && st === "done" && <div className="text-xs font-normal text-ok">✓ Đã xong{timely ? (timely.onTime ? " · đúng hạn" : "") : ""}</div>}
+          {timely && !timely.onTime && <div className="text-xs font-medium text-bad">trễ {timely.lateDays} ngày</div>}
+          {d.deadline && st === "open" && <div><button type="button" onClick={() => upd.mutate({ done: true })} disabled={upd.isPending} className="mt-1 inline-flex min-h-9 items-center gap-1 rounded-lg border border-line bg-card px-2 text-xs font-medium text-ink hover:border-ok hover:text-ok" aria-label={`Đã xong: ${rest || d.fileName}`}><CheckCircle2 size={14} aria-hidden /> Đã xong</button></div>}
+          {d.deadline && tone === "overdue" && <div className="text-xs font-medium text-bad">quá hạn {diffDays(d.deadline, today)} ngày</div>}
         </td>
         {showMove && (
           <td className="px-2 py-2">
@@ -775,6 +863,9 @@ function DocRow({ d, attachments, showMove, tax }: { d: PrivateDocument; attachm
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="primary" onClick={save} disabled={upd.isPending}>Lưu thông tin</Button>
+            <select aria-label="Trạng thái xử lý" value={st} onChange={(e) => { const v = e.target.value; upd.mutate(v === "done" ? { done: true } : v === "reference" ? { reference: true } : { done: false, reference: false }); }} className="h-10 rounded-lg border border-line bg-bg px-2 text-sm">
+              {(Object.keys(DOC_STATE_LABEL) as (keyof typeof DOC_STATE_LABEL)[]).map((k) => <option key={k} value={k}>{DOC_STATE_LABEL[k]}</option>)}
+            </select>
             {mode !== "demo" && d.driveFileId && d.uploadState === "stored" && (
               <Button onClick={() => readText.mutate()} disabled={readText.isPending || d.classification === "confidential"} title="Google Drive đọc chữ trong tệp (không dùng AI), điền các ô còn trống">
                 <FileText size={14} aria-hidden /> {readText.isPending ? "Đang đọc chữ…" : d.textRead ? "Đọc chữ lại" : "Đọc chữ"}
@@ -795,6 +886,7 @@ function DocRow({ d, attachments, showMove, tax }: { d: PrivateDocument; attachm
             <Button variant="ghost" onClick={download} disabled={!d.driveFileId}><Download size={14} aria-hidden /> Tải về</Button>
             <Button variant="ghost" onClick={() => { const c = window.prompt(`Gõ "${d.id}" để xác nhận xoá tệp:`); if (c === d.id) remove.mutate(); }}>Xoá</Button>
           </div>
+          <DocLog d={d} onChange={inv} />
           {analyze.data && <p className={`text-sm ${analyze.data.ok ? "text-ok" : "text-warn"}`}>{analyze.data.message}</p>}
           {readText.data && <p className={`text-sm ${readText.data.ok ? "text-ok" : "text-warn"}`}>{readText.data.message}</p>}
           {readText.isError && <p className="text-sm text-bad">{readText.error instanceof ApiError ? readText.error.message : "Lỗi"}</p>}

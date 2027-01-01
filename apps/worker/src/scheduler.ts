@@ -231,10 +231,10 @@ export async function closeTaskOps(store: DocStore, uid: string, tasks: Task[], 
 export async function deliverTaskReminders(store: DocStore, uid: string, now: Date): Promise<number> {
   const today = vnDateOf(now);
   const due = await store.query<Task>(COL.tasks(uid), { where: [["dueDate", "<=", addDays(today, 1)]], limit: 200 });
-  // A document marked "đã xử lý" closes its tasks (also repairs tasks left open by older versions).
+  // A document marked "đã xử lý" or "chỉ lưu tham khảo" closes its tasks (also repairs tasks left open by older versions).
   const linked = [...new Set(due.filter(isOpenTask).flatMap(docIdsOf))];
   const docs = linked.length ? await store.getMany<PrivateDocument>(COL.privateDocs(uid), linked) : new Map<string, PrivateDocument>();
-  const stale = due.filter((t) => isOpenTask(t) && docIdsOf(t).some((id) => docs.get(id)?.done));
+  const stale = due.filter((t) => isOpenTask(t) && docIdsOf(t).some((id) => docs.get(id)?.done || docs.get(id)?.reference));
   if (stale.length) await store.commit(await closeTaskOps(store, uid, stale, now));
   const closed = new Set(stale.map((t) => t.id));
   const tasks = due.filter((t) => !closed.has(t.id));

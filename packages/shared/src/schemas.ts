@@ -355,6 +355,12 @@ export const PrivateDocument = z.object({
   topic: z.string().max(120).nullable().default(null),
   /** Owner ticked "Đã xử lý". */
   done: z.boolean().default(false),
+  /** "Chỉ lưu tham khảo": kept for reference, nothing to do — no reminders, not counted as pending. */
+  reference: z.boolean().default(false),
+  /** When it was marked "Đã xử lý" (đúng hạn / trễ hạn). Null for older marks. */
+  doneAt: instant.nullable().default(null),
+  /** Nhật ký xử lý: what the owner did, when; optional link (e.g. the file submitted). */
+  log: z.array(z.object({ id: z.string().max(40), at: instant, text: z.string().min(1).max(500), url: z.string().url().max(1000).nullable() })).max(50).default([]),
   /** Ngày nhận (from "VB ĐẾN dd.mm.yyyy", else the day it was added) and its năm học ("2026-2027"). */
   receivedDate: nDate.default(null),
   schoolYear: z.string().regex(/^\d{4}-\d{4}$/).nullable().default(null),

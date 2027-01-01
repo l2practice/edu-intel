@@ -98,9 +98,10 @@ export function SummaryPage() {
       </div>
       {q.isLoading ? <Skeleton lines={6} /> : q.isError ? <ErrorState error={q.error} retry={() => void q.refetch()} /> : s && (
         <div className="grid gap-4">
-          <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5">
             <StatTile label="Công văn DNU nhận" value={s.docs.total} hint={delta(s.docs.total, s.docs.prevTotal)} />
             <StatTile label="Hạn trong kỳ đã xong" value={s.deadlines.dueInPeriod ? `${s.deadlines.doneInPeriod}/${s.deadlines.dueInPeriod}` : "—"} hint={s.deadlines.completionRate === null ? "Chưa có hạn nào trong kỳ" : `${s.deadlines.completionRate}% hoàn thành`} tone={s.deadlines.completionRate !== null && s.deadlines.completionRate < 70 ? "warn" : "neutral"} />
+            <StatTile label="Công văn xử lý đúng hạn" value={s.handling.onTimeRate === null ? "—" : `${s.handling.onTimeRate}%`} hint={s.handling.handled ? `${s.handling.handled} đã xử lý trong kỳ · đúng hạn ${s.handling.onTime}, trễ ${s.handling.late}${s.handling.avgLateDays ? ` (TB ${s.handling.avgLateDays} ngày)` : ""}` : "Chưa có công văn nào được đánh dấu xử lý trong kỳ"} tone={s.handling.onTimeRate !== null && s.handling.onTimeRate < 80 ? "warn" : "neutral"} />
             <StatTile label="Đang quá hạn" value={s.deadlines.overdue} hint={`Hôm nay ${s.deadlines.dueToday} · 7 ngày tới ${s.deadlines.next7}`} tone={s.deadlines.overdue ? "bad" : "ok"} />
             <StatTile label="Tin & văn bản thu thập" value={s.items.total} hint={delta(s.items.total, s.items.prevTotal)} />
           </div>

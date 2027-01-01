@@ -121,15 +121,16 @@ export async function statsFor(store: DocStore, env: Env, now: Date, range: Stat
   const today = vnDateOf(now);
   const period = periodOf(anchorFor(today, range, offset), range);
   const since = vnMidnightUtc(period.prevFrom);
-  const [docs, tasks, items, events, { sources }] = await Promise.all([
+  const [docs, handled, tasks, items, events, { sources }] = await Promise.all([
     store.query<PrivateDocument>(COL.privateDocs(uid), { where: [["createdAt", ">=", since]], orderBy: [{ field: "createdAt", dir: "desc" }], limit: 2000 }),
+    store.query<PrivateDocument>(COL.privateDocs(uid), { where: [["doneAt", ">=", since]], limit: 2000 }),
     openTasksOf(store, uid),
     store.query<Item>(COL.items, { where: [["collectedAt", ">=", since]], orderBy: [{ field: "collectedAt", dir: "desc" }], limit: 4000 }),
     store.query<LegalEvent>(COL.legalEvents, { where: [["date", ">=", today], ["date", "<=", addDays(today, 30)]], orderBy: [{ field: "date" }], limit: 200 }),
     loadSources(store, now),
   ]);
   const names = new Map(sources.map((s) => [s.id, s.name]));
-  const stats = buildStats({ today, period, docs, tasks, items, events, sourceName: (id) => names.get(id) ?? id });
+  const stats = buildStats({ today, period, docs, handled, tasks, items, events, sourceName: (id) => names.get(id) ?? id });
   return { ...stats, truncated: { docs: docs.length >= 2000, items: items.length >= 4000 } };
 }
 

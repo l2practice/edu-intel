@@ -108,6 +108,7 @@ export function statsMessage(s: Stats, appUrl: string | null): string {
   const lines = [
     `📊 <b>${tgEsc(s.period.label)}</b>`,
     `• Công văn DNU: <b>${s.docs.total}</b> (${delta(s.docs.total, s.docs.prevTotal)}), đã xử lý ${s.docs.done}, có hạn ${s.docs.withDeadline}`,
+    ...(s.handling?.onTimeRate != null ? [`• Xử lý đúng hạn: <b>${s.handling.onTimeRate}%</b> (${s.handling.onTime}/${s.handling.onTime + s.handling.late})`] : []),
     s.docs.byGroup.length ? `  Nhiều nhất: ${s.docs.byGroup.slice(0, 3).map((c) => `${tgEsc(c.key)} (${c.n})`).join(", ")}` : "",
     `• Hạn trong kỳ: hoàn thành ${d.doneInPeriod}/${d.dueInPeriod}${d.completionRate === null ? "" : ` (${d.completionRate}%)`}`,
     `• Hiện tại: quá hạn ${d.overdue}, hôm nay ${d.dueToday}, 7 ngày tới ${d.next7}`,
