@@ -656,7 +656,7 @@ function DocRow({ d, attachments, showMove, tax }: { d: PrivateDocument; attachm
   useEffect(() => setForm(formOf(d)), [d.updatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
   const labels = tax.groups.map((g) => g.label);
   const formTopics = tax.groups.find((g) => g.label === form.category)?.topics ?? [];
-  const inv = () => { void qc.invalidateQueries({ queryKey: ["docs"] }); void qc.invalidateQueries({ queryKey: ["tasks"] }); };
+  const inv = () => { void qc.invalidateQueries({ queryKey: ["docs"] }); void qc.invalidateQueries({ queryKey: ["tasks"] }); void qc.invalidateQueries({ queryKey: ["notifications"] }); };
   const upd = useMutation({ mutationFn: (b: Partial<PrivateDocument>) => patch(`/api/docs/${d.id}`, b), onSuccess: inv });
   const remove = useMutation({ mutationFn: () => del(`/api/docs/${d.id}?confirm=${d.id}`), onSuccess: inv });
   const analyze = useMutation({ mutationFn: () => post<{ ok: boolean; message: string }>(`/api/docs/${d.id}/analyze`), onSuccess: inv });
@@ -718,7 +718,12 @@ function DocRow({ d, attachments, showMove, tax }: { d: PrivateDocument; attachm
             </span>
           )}
         </td>
-        <td className={`whitespace-nowrap px-2 py-2 tabular ${!d.deadline ? "text-muted" : d.deadline < today ? "font-medium text-bad" : diffDays(today, d.deadline) <= 3 ? "font-medium text-warn" : ""}`}>{d.deadline ? formatDateOnly(d.deadline) : "—"}</td>
+        <td className={`whitespace-nowrap px-2 py-2 tabular ${!d.deadline ? "text-muted" : d.deadline < today ? "font-medium text-bad" : diffDays(today, d.deadline) <= 3 ? "font-medium text-warn" : ""}`}>
+          {d.deadline ? formatDateOnly(d.deadline) : "—"}
+          {d.deadline && (d.done
+            ? <div className="text-xs font-normal text-ok">✓ Đã xong</div>
+            : <div><button type="button" onClick={() => upd.mutate({ done: true })} disabled={upd.isPending} className="mt-1 inline-flex min-h-9 items-center gap-1 rounded-lg border border-line px-2 text-xs font-medium text-ink hover:border-ok hover:text-ok" aria-label={`Đã xong: ${rest || d.fileName}`}><CheckCircle2 size={14} aria-hidden /> Đã xong</button></div>)}
+        </td>
         {showMove && (
           <td className="px-2 py-2">
             <select aria-label={`Dời ${d.fileName} sang nhóm`} className="h-9 max-w-[12rem] rounded-lg border border-line bg-bg px-2 text-sm" value="" disabled={move.isPending} onChange={(e) => e.target.value && move.mutate(e.target.value)}>

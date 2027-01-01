@@ -66,7 +66,7 @@ import { discoverSource } from "./discoverSource";
 import { HttpError, json, readJson } from "./http";
 import { emptyState } from "./ingest";
 import { loadTaxonomy, TAXONOMY_DOC } from "./taxonomy";
-import { adapterSupported, loadPrefs, loadSources, processSource, ruleFromPrefs, snapshotInvalidateOp, snapshotOps, sourceSync } from "./scheduler";
+import { adapterSupported, closeTaskOps, loadPrefs, loadSources, processSource, ruleFromPrefs, snapshotInvalidateOp, snapshotOps, silenceTaskReminderOps, sourceSync, tasksOfDoc } from "./scheduler";
 import { memo } from "./memo";
 import { ask } from "./assistant";
 import * as tg from "./telegram";
@@ -610,7 +610,15 @@ route("PATCH", "/api/tasks/:id", async (c, p, uid) => {
   const cur = await c.store.get<Task>(COL.tasks(uid), p.id!);
   if (!cur) throw new HttpError(404, "not_found");
   const next = { ...cur.data, ...b, updatedAt: c.now.toISOString() };
-  await c.store.commit([{ type: "set", col: COL.tasks(uid), id: p.id!, data: next as unknown as Record<string, unknown> }]);
+  const ops: WriteOp[] = [{ type: "set", col: COL.tasks(uid), id: p.id!, data: next as unknown as Record<string, unknown> }];
+  const closing = (next.status === "done" || next.status === "dismissed") && cur.data.status !== next.status;
+  if (closing) ops.push(...(await silenceTaskReminderOps(c.store, uid, [p.id!], c.now)));
+  // The deadline task of a DNU document and the document's "đã xử lý" mark follow each other.
+  if (p.id!.startsWith("task_doc_") && "status" in b && (next.status === "done") !== (cur.data.status === "done")) {
+    const docId = p.id!.slice("task_doc_".length);
+    if (await c.store.get(COL.privateDocs(uid), docId)) ops.push({ type: "merge", col: COL.privateDocs(uid), id: docId, data: { done: next.status === "done", updatedAt: c.now.toISOString() } });
+  }
+  await c.store.commit(ops);
   return json(next);
 });
 
@@ -947,6 +955,14 @@ route("PATCH", "/api/docs/:id", async (c, p, uid) => {
   if (next.classification === "confidential") next.cloudAiAuthorized = false;
   const ops: WriteOp[] = [{ type: "set", col: COL.privateDocs(uid), id: p.id!, data: next as unknown as Record<string, unknown> }, audit("owner", "doc_update", p.id!, Object.keys(b).join(","), c.now)];
   if ("deadline" in b) ops.push(...(await deadlineTaskOps(c, uid, next)));
+  if ("done" in b && b.done !== cur.data.done) {
+    if (b.done) ops.push(...(await closeTaskOps(c.store, uid, (await tasksOfDoc(c.store, uid, p.id!)).filter((t) => !("deadline" in b) || t.id !== `task_doc_${p.id}`), c.now)));
+    else if (!("deadline" in b)) {
+      // Reopening the document reopens its deadline task (only the one this app made).
+      const t = (await c.store.get<Task>(COL.tasks(uid), `task_doc_${p.id}`))?.data;
+      if (t?.status === "done" && next.deadline) ops.push({ type: "merge", col: COL.tasks(uid), id: t.id, data: { status: "todo", updatedAt: c.now.toISOString() } });
+    }
+  }
   await c.store.commit(ops);
   return json(next);
 });
@@ -958,7 +974,7 @@ async function deadlineTaskOps(c: Ctx, uid: string, d: PrivateDocument): Promise
   if (!d.deadline) return cur && cur.status !== "done" ? [{ type: "merge", col: COL.tasks(uid), id, data: { status: "dismissed", updatedAt: c.now.toISOString() } }] : [];
   const t: Task = {
     v: SCHEMA_VERSION, id, uid, title: `Hạn công văn: ${d.subject ?? d.number ?? d.fileName}`.slice(0, 300), notes: d.number ? `Số ${d.number}${d.issuer ? ` — ${d.issuer}` : ""}` : null,
-    dueDate: d.deadline, priority: "high", status: cur?.status === "done" ? "done" : cur?.status ?? "todo", snoozedUntil: null, evidenceItemIds: [d.id], origin: "owner",
+    dueDate: d.deadline, priority: "high", status: d.done ? "done" : !cur || cur.status === "dismissed" ? "todo" : cur.status, snoozedUntil: null, evidenceItemIds: [d.id], origin: "owner",
     createdAt: cur?.createdAt ?? c.now.toISOString(), updatedAt: c.now.toISOString(),
   };
   return [{ type: "set", col: COL.tasks(uid), id, data: t as unknown as Record<string, unknown> }];

@@ -5,6 +5,7 @@ import {
   type Item,
   type Notification,
   type Preferences,
+  type PrivateDocument,
   type Reminder,
   type ReminderRule,
   type Source,
@@ -192,9 +193,51 @@ export async function deliverReminders(store: DocStore, uid: string, now: Date):
  * Task deadlines (incl. DNU document deadlines): one in-app notification 1 day before and one on
  * the day, keyed task+date+kind so each fires once. Overdue open tasks get a single overdue note.
  */
+const isOpenTask = (t: Task) => t.status === "todo" || t.status === "in_progress" || t.status === "proposed";
+const docIdsOf = (t: Task) => [...(t.id.startsWith("task_doc_") ? [t.id.slice("task_doc_".length)] : []), ...t.evidenceItemIds];
+
+/** Open tasks that belong to a DNU document: its deadline mirror and tasks citing it. */
+export async function tasksOfDoc(store: DocStore, uid: string, docId: string): Promise<Task[]> {
+  const tasks = await store.query<Task>(COL.tasks(uid), { limit: 400 });
+  return tasks.filter((t) => isOpenTask(t) && docIdsOf(t).includes(docId));
+}
+
+/**
+ * Silence the reminders of closed tasks: unread in-app notifications are marked read and the
+ * Telegram outbox entries still waiting are skipped. Reminder ids are task_<taskId>_<date>_<kind>.
+ */
+export async function silenceTaskReminderOps(store: DocStore, uid: string, taskIds: string[], now: Date): Promise<WriteOp[]> {
+  if (!taskIds.length) return [];
+  const prefixes = taskIds.map((id) => `task_${id}_`.replace(/[^A-Za-z0-9_-]/g, "-"));
+  const mine = (n: Notification) => prefixes.some((p) => n.id.startsWith(p) && /^\d{4}-\d{2}-\d{2}_(today|tomorrow|overdue)$/.test(n.id.slice(p.length)));
+  const [unread, pending] = await Promise.all([
+    store.query<Notification>(COL.notifications(uid), { where: [["readAt", "==", null]], limit: 300 }),
+    store.query<Notification>(COL.notifications(uid), { where: [["tg", "==", "pending"]], limit: 100 }),
+  ]);
+  const hit = new Map([...unread, ...pending].filter(mine).map((n) => [n.id, n]));
+  return [...hit.values()].map((n) => ({ type: "merge" as const, col: COL.notifications(uid), id: n.id, data: { ...(n.readAt ? {} : { readAt: now.toISOString() }), ...(n.tg === "pending" ? { tg: "skipped" } : {}) } }));
+}
+
+/** Close tasks (proposed ones are dismissed) and silence their reminders. */
+export async function closeTaskOps(store: DocStore, uid: string, tasks: Task[], now: Date): Promise<WriteOp[]> {
+  if (!tasks.length) return [];
+  const at = now.toISOString();
+  return [
+    ...tasks.map((t) => ({ type: "merge" as const, col: COL.tasks(uid), id: t.id, data: { status: t.status === "proposed" ? "dismissed" : "done", updatedAt: at } })),
+    ...(await silenceTaskReminderOps(store, uid, tasks.map((t) => t.id), now)),
+  ];
+}
+
 export async function deliverTaskReminders(store: DocStore, uid: string, now: Date): Promise<number> {
   const today = vnDateOf(now);
-  const tasks = await store.query<Task>(COL.tasks(uid), { where: [["dueDate", "<=", addDays(today, 1)]], limit: 200 });
+  const due = await store.query<Task>(COL.tasks(uid), { where: [["dueDate", "<=", addDays(today, 1)]], limit: 200 });
+  // A document marked "đã xử lý" closes its tasks (also repairs tasks left open by older versions).
+  const linked = [...new Set(due.filter(isOpenTask).flatMap(docIdsOf))];
+  const docs = linked.length ? await store.getMany<PrivateDocument>(COL.privateDocs(uid), linked) : new Map<string, PrivateDocument>();
+  const stale = due.filter((t) => isOpenTask(t) && docIdsOf(t).some((id) => docs.get(id)?.done));
+  if (stale.length) await store.commit(await closeTaskOps(store, uid, stale, now));
+  const closed = new Set(stale.map((t) => t.id));
+  const tasks = due.filter((t) => !closed.has(t.id));
   const tg = await tgFields(store, uid);
   const masked = await maskedTaskIds(store, uid, tasks);
   let n = 0;
