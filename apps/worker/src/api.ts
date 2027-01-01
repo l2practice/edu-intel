@@ -616,7 +616,7 @@ route("PATCH", "/api/tasks/:id", async (c, p, uid) => {
   // The deadline task of a DNU document and the document's "đã xử lý" mark follow each other.
   if (p.id!.startsWith("task_doc_") && "status" in b && (next.status === "done") !== (cur.data.status === "done")) {
     const docId = p.id!.slice("task_doc_".length);
-    if (await c.store.get(COL.privateDocs(uid), docId)) ops.push({ type: "merge", col: COL.privateDocs(uid), id: docId, data: { done: next.status === "done", updatedAt: c.now.toISOString() } });
+    if (await c.store.get(COL.privateDocs(uid), docId)) ops.push({ type: "merge", col: COL.privateDocs(uid), id: docId, data: { done: next.status === "done", doneAt: next.status === "done" ? c.now.toISOString() : null, ...(next.status === "done" ? { reference: false } : {}), updatedAt: c.now.toISOString() } });
   }
   await c.store.commit(ops);
   return json(next);
@@ -906,7 +906,7 @@ route("POST", "/api/docs", async (c, _p, uid) => {
   const id = `doc_${b.sha256.slice(0, 24)}`;
   const doc: PrivateDocument = {
     v: SCHEMA_VERSION, id, uid, driveFileId: null, fileName: b.fileName, mimeType: b.mimeType, sizeBytes: b.sizeBytes, sha256: b.sha256, classification: b.classification,
-    cloudAiAuthorized: false, category: b.category ?? null, topic: null, done: false, ...receivedNow(c), textRead: null, year: b.year ?? null, unit: b.unit ?? null, issuer: null, number: null, signatory: null, issuedDate: null,
+    cloudAiAuthorized: false, category: b.category ?? null, topic: null, done: false, reference: false, doneAt: null, log: [], ...receivedNow(c), textRead: null, year: b.year ?? null, unit: b.unit ?? null, issuer: null, number: null, signatory: null, issuedDate: null,
     subject: null, deadline: null, notes: null, extraction: null,
     uploadState: "uploading", ocrState: b.mimeType.startsWith("image/") ? "unavailable" : "not_needed", archived: false, source: "upload", driveUrl: null, sourceFileId: null, sharedBy: null, aiRequested: false, createdAt: c.now.toISOString(), updatedAt: c.now.toISOString(),
   };
@@ -943,7 +943,7 @@ route("PUT", "/api/docs/:id/chunk", async (c, p, uid) => {
 });
 
 route("PATCH", "/api/docs/:id", async (c, p, uid) => {
-  const DocPatch = PrivateDocument.pick({ classification: true, cloudAiAuthorized: true, category: true, topic: true, done: true, year: true, unit: true, issuer: true, number: true, signatory: true, issuedDate: true, archived: true, fileName: true, subject: true, deadline: true, notes: true, receivedDate: true }).partial();
+  const DocPatch = PrivateDocument.pick({ classification: true, cloudAiAuthorized: true, category: true, topic: true, done: true, reference: true, year: true, unit: true, issuer: true, number: true, signatory: true, issuedDate: true, archived: true, fileName: true, subject: true, deadline: true, notes: true, receivedDate: true }).partial();
   const b = await readPatch(c.req, DocPatch);
   const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), p.id!);
   if (!cur) throw new HttpError(404, "not_found");
@@ -953,10 +953,17 @@ route("PATCH", "/api/docs/:id", async (c, p, uid) => {
   if ("category" in b && !("topic" in b) && b.category !== cur.data.category) next.topic = null;
   // Confidential files can never carry a cloud-AI authorisation.
   if (next.classification === "confidential") next.cloudAiAuthorized = false;
+  // One state at a time: Cần xử lý / Đã xử lý / Chỉ lưu tham khảo. doneAt dates the "đã xử lý" mark.
+  if (b.done) next.reference = false;
+  if (b.reference) next.done = false;
+  next.reference = next.reference ?? false;
+  next.doneAt = next.done ? (cur.data.done ? (cur.data.doneAt ?? null) : c.now.toISOString()) : null;
+  next.log = next.log ?? [];
   const ops: WriteOp[] = [{ type: "set", col: COL.privateDocs(uid), id: p.id!, data: next as unknown as Record<string, unknown> }, audit("owner", "doc_update", p.id!, Object.keys(b).join(","), c.now)];
   if ("deadline" in b) ops.push(...(await deadlineTaskOps(c, uid, next)));
-  if ("done" in b && b.done !== cur.data.done) {
-    if (b.done) ops.push(...(await closeTaskOps(c.store, uid, (await tasksOfDoc(c.store, uid, p.id!)).filter((t) => !("deadline" in b) || t.id !== `task_doc_${p.id}`), c.now)));
+  const closed = (d: PrivateDocument) => !!d.done || !!d.reference;
+  if (closed(next) !== closed(cur.data)) {
+    if (closed(next)) ops.push(...(await closeTaskOps(c.store, uid, await tasksOfDoc(c.store, uid, p.id!), c.now)));
     else if (!("deadline" in b)) {
       // Reopening the document reopens its deadline task (only the one this app made).
       const t = (await c.store.get<Task>(COL.tasks(uid), `task_doc_${p.id}`))?.data;
@@ -967,6 +974,24 @@ route("PATCH", "/api/docs/:id", async (c, p, uid) => {
   return json(next);
 });
 
+// Nhật ký xử lý: short notes of what was done, newest last (max 50).
+route("POST", "/api/docs/:id/log", async (c, p, uid) => {
+  const b = z.object({ text: z.string().trim().min(1).max(500), url: z.string().trim().url().max(1000).nullable().optional() }).parse(await readJson(c.req));
+  const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), p.id!);
+  if (!cur) throw new HttpError(404, "not_found");
+  const log = [...(cur.data.log ?? []), { id: `l${c.now.getTime().toString(36)}${crypto.randomUUID().slice(0, 4)}`, at: c.now.toISOString(), text: b.text, url: b.url ?? null }].slice(-50);
+  await c.store.commit([{ type: "merge", col: COL.privateDocs(uid), id: p.id!, data: { log, updatedAt: c.now.toISOString() } }]);
+  return json({ log }, 201);
+});
+
+route("DELETE", "/api/docs/:id/log/:entry", async (c, p, uid) => {
+  const cur = await c.store.get<PrivateDocument>(COL.privateDocs(uid), p.id!);
+  if (!cur) throw new HttpError(404, "not_found");
+  const log = (cur.data.log ?? []).filter((l) => l.id !== p.entry);
+  await c.store.commit([{ type: "merge", col: COL.privateDocs(uid), id: p.id!, data: { log, updatedAt: c.now.toISOString() } }]);
+  return json({ log });
+});
+
 /** A document deadline is mirrored as one owner task (id task_doc_<docId>) so it gets reminders. */
 async function deadlineTaskOps(c: Ctx, uid: string, d: PrivateDocument): Promise<WriteOp[]> {
   const id = `task_doc_${d.id}`;
@@ -974,7 +999,7 @@ async function deadlineTaskOps(c: Ctx, uid: string, d: PrivateDocument): Promise
   if (!d.deadline) return cur && cur.status !== "done" ? [{ type: "merge", col: COL.tasks(uid), id, data: { status: "dismissed", updatedAt: c.now.toISOString() } }] : [];
   const t: Task = {
     v: SCHEMA_VERSION, id, uid, title: `Hạn công văn: ${d.subject ?? d.number ?? d.fileName}`.slice(0, 300), notes: d.number ? `Số ${d.number}${d.issuer ? ` — ${d.issuer}` : ""}` : null,
-    dueDate: d.deadline, priority: "high", status: d.done ? "done" : !cur || cur.status === "dismissed" ? "todo" : cur.status, snoozedUntil: null, evidenceItemIds: [d.id], origin: "owner",
+    dueDate: d.deadline, priority: "high", status: d.done || d.reference ? "done" : !cur || cur.status === "dismissed" ? "todo" : cur.status, snoozedUntil: null, evidenceItemIds: [d.id], origin: "owner",
     createdAt: cur?.createdAt ?? c.now.toISOString(), updatedAt: c.now.toISOString(),
   };
   return [{ type: "set", col: COL.tasks(uid), id, data: t as unknown as Record<string, unknown> }];
@@ -1483,7 +1508,7 @@ route(
     const doc: PrivateDocument = {
       v: SCHEMA_VERSION, id, uid, driveFileId: b.driveFileId, fileName: b.fileName, mimeType: b.mimeType, sizeBytes: b.sizeBytes, sha256: b.sha256,
       classification: confidential ? "confidential" : "internal", cloudAiAuthorized: !confidential && imp.aiForImported,
-      category: null, topic: null, done: false, ...receivedNow(c), textRead: null, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, subject: null, deadline: null,
+      category: null, topic: null, done: false, reference: false, doneAt: null, log: [], ...receivedNow(c), textRead: null, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, subject: null, deadline: null,
       notes: b.sharedBy ? `Được chia sẻ bởi ${b.sharedBy}` : null, extraction: null, uploadState: "stored", ocrState: b.mimeType.startsWith("image/") ? "unavailable" : "not_needed", archived: false,
       source: "drive_import", driveUrl: b.driveUrl, sourceFileId: b.sourceFileId, sharedBy: b.sharedBy ?? null, aiRequested: false, createdAt: c.now.toISOString(), updatedAt: c.now.toISOString(),
     };

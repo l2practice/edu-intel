@@ -1,3 +1,4 @@
+import { docTimeliness } from "./docRegister";
 import type { Item, LegalEvent, PrivateDocument, Task } from "./schemas";
 import { TOPICS } from "./relevance";
 import { addDays, type DateOnly, diffDays, vnDateOf } from "./time";
@@ -42,6 +43,8 @@ export interface StatsInput {
   today: DateOnly;
   period: Period;
   docs: PrivateDocument[];
+  /** Documents marked "đã xử lý" (doneAt) since the previous period, whenever they were received. */
+  handled?: PrivateDocument[];
   tasks: Task[];
   items: Item[];
   events: LegalEvent[];
@@ -50,7 +53,9 @@ export interface StatsInput {
 
 export interface Stats {
   period: Period;
-  docs: { total: number; prevTotal: number; done: number; withDeadline: number; byGroup: Count[]; byIssuer: Count[]; byKind: Count[] };
+  docs: { total: number; prevTotal: number; done: number; reference: number; withDeadline: number; byGroup: Count[]; byIssuer: Count[]; byKind: Count[] };
+  /** Đánh giá tiến độ: documents handled in the period (by the day they were marked), against their deadline. */
+  handling: { handled: number; onTime: number; late: number; avgLateDays: number | null; onTimeRate: number | null };
   deadlines: { overdue: number; dueToday: number; next7: number; doneInPeriod: number; dueInPeriod: number; completionRate: number | null; upcoming: { id: string; title: string; dueDate: DateOnly; daysLeft: number; priority: Task["priority"] }[] };
   items: { total: number; prevTotal: number; byKind: Count[]; byRegion: Count[]; bySource: Count[]; topics: Count[] };
   legal: { effectiveNext30: number; endingNext30: number };
@@ -128,11 +133,24 @@ export function buildStats(x: StatsInput): Stats {
       total: docs.length,
       prevTotal: prevDocs.length,
       done: docs.filter((d) => d.done).length,
+      reference: docs.filter((d) => !d.done && d.reference).length,
       withDeadline: docs.filter((d) => d.deadline).length,
       byGroup: tally(docs.map((d) => d.category), 8, "Chưa phân loại"),
       byIssuer: tally(docs.map((d) => d.issuer ?? d.textRead?.fields.issuer ?? d.unit), 8, "Chưa rõ nơi ban hành"),
       byKind: tally(docs.map((d) => d.extraction?.kind ?? d.textRead?.kind), 6, "Chưa rõ loại"),
     },
+    handling: (() => {
+      const h = (x.handled ?? x.docs).filter((d) => !d.archived && d.done && d.doneAt && inside(vnDateOf(d.doneAt), p.from, p.to));
+      const rated = h.map(docTimeliness).filter((t): t is NonNullable<typeof t> => !!t);
+      const late = rated.filter((t) => !t.onTime);
+      return {
+        handled: h.length,
+        onTime: rated.length - late.length,
+        late: late.length,
+        avgLateDays: late.length ? Math.round((late.reduce((a, t) => a + t.lateDays, 0) / late.length) * 10) / 10 : null,
+        onTimeRate: rated.length ? Math.round(((rated.length - late.length) / rated.length) * 100) : null,
+      };
+    })(),
     deadlines: {
       overdue: open.filter((t) => t.dueDate! < today).length,
       dueToday: open.filter((t) => t.dueDate === today).length,

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { type Item, type LegalEvent, type PrivateDocument, SEED_SOURCES, type Source } from "@eduintel/shared";
+import { type Item, type LegalEvent, type PrivateDocument, SEED_SOURCES, type Source, type Task } from "@eduintel/shared";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { dispatch } from "./api";
@@ -335,7 +335,7 @@ describe("Google Drive OAuth", () => {
     const store = new MemoryStore();
     const bad = call(store, e, "POST", "/api/docs", { fileName: "x.pdf", mimeType: "application/pdf", sizeBytes: 10, sha256: "a".repeat(64), headB64: btoa("MZ\x90\x00"), classification: "internal" });
     await expect(bad).rejects.toMatchObject({ code: "invalid_upload" });
-    const doc: PrivateDocument = { v: 1, id: "doc1", uid: "owner-1", driveFileId: "f1", fileName: "a.pdf", mimeType: "application/pdf", sizeBytes: 10, sha256: "b".repeat(64), classification: "internal", cloudAiAuthorized: true, category: null, topic: null, done: false, receivedDate: null, schoolYear: null, textRead: null, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, subject: null, deadline: null, notes: null, extraction: null, uploadState: "stored", ocrState: "not_needed", archived: false, source: "upload", driveUrl: null, sourceFileId: null, sharedBy: null, aiRequested: false, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() };
+    const doc: PrivateDocument = { v: 1, id: "doc1", uid: "owner-1", driveFileId: "f1", fileName: "a.pdf", mimeType: "application/pdf", sizeBytes: 10, sha256: "b".repeat(64), classification: "internal", cloudAiAuthorized: true, category: null, topic: null, done: false, reference: false, doneAt: null, log: [], receivedDate: null, schoolYear: null, textRead: null, year: null, unit: null, issuer: null, number: null, signatory: null, issuedDate: null, subject: null, deadline: null, notes: null, extraction: null, uploadState: "stored", ocrState: "not_needed", archived: false, source: "upload", driveUrl: null, sourceFileId: null, sharedBy: null, aiRequested: false, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() };
     await store.commit([{ type: "set", col: COL.privateDocs("owner-1"), id: "doc1", data: doc as never }]);
     const r = await (await call(store, e, "PATCH", "/api/docs/doc1", { classification: "confidential" })).json() as PrivateDocument;
     expect(r.cloudAiAuthorized).toBe(false);
@@ -1442,6 +1442,28 @@ describe("Công văn đã xử lý: closes its deadline tasks and stops reminder
 
     await call(store, e, "PATCH", "/api/docs/d1", { done: false });
     expect(await st("task_doc_d1")).toBe("todo");
+  });
+
+  it("Chỉ lưu tham khảo closes tasks; states are exclusive; doneAt dates the mark; nhật ký xử lý", async () => {
+    const store = new MemoryStore();
+    await store.commit([{ type: "set", col: COL.privateDocs("owner-1"), id: "d4", data: base("d4") as never }]);
+    await call(store, e, "PATCH", "/api/docs/d4", { deadline: "2026-11-20" });
+    let d = (await (await call(store, e, "PATCH", "/api/docs/d4", { reference: true })).json()) as PrivateDocument;
+    expect([d.reference, d.done, d.doneAt]).toEqual([true, false, null]);
+    expect((await store.get<Task>(COL.tasks("owner-1"), "task_doc_d4"))!.data.status).toBe("done");
+    d = (await (await call(store, e, "PATCH", "/api/docs/d4", { done: true })).json()) as PrivateDocument;
+    expect([d.reference, d.done, d.doneAt]).toEqual([false, true, NOW.toISOString()]);
+    d = (await (await call(store, e, "PATCH", "/api/docs/d4", { notes: "x" })).json()) as PrivateDocument;
+    expect(d.doneAt).toBe(NOW.toISOString()); // unchanged by other edits
+    d = (await (await call(store, e, "PATCH", "/api/docs/d4", { done: false, reference: false })).json()) as PrivateDocument;
+    expect([d.done, d.doneAt]).toEqual([false, null]);
+    expect((await store.get<Task>(COL.tasks("owner-1"), "task_doc_d4"))!.data.status).toBe("todo");
+
+    const l1 = (await (await call(store, e, "POST", "/api/docs/d4/log", { text: "Đã nộp đề cương", url: "https://drive.google.com/x" })).json()) as { log: { id: string }[] };
+    await call(store, e, "POST", "/api/docs/d4/log", { text: "Đã báo cáo khoa" });
+    await expect(call(store, e, "POST", "/api/docs/d4/log", { text: " " })).rejects.toThrow(); // zod → 400
+    const after = (await (await call(store, e, "DELETE", `/api/docs/d4/log/${l1.log[0]!.id}`)).json()) as { log: { text: string }[] };
+    expect(after.log.map((l) => l.text)).toEqual(["Đã báo cáo khoa"]);
   });
 
   it("ticking the deadline task marks the document; a document marked earlier is repaired by the cron", async () => {

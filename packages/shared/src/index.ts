@@ -28,3 +28,4 @@ export * from "./telegram";
 export * from "./qa";
 export * from "./plan";
 export * from "./weekly";
+export * from "./docRegister";

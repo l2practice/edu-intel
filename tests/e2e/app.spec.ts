@@ -308,3 +308,55 @@ test("Tổng hợp: weekly AI digest card explains itself and offers to generate
   await expect(page.getByText("Chưa có bản tin cho tuần này")).toBeVisible();
   await expect(page.getByRole("button", { name: "Tạo bản tin tuần này" })).toBeVisible();
 });
+
+test("DNU sổ công văn: field search in the URL, 3 states, nhật ký xử lý, CSV register", async ({ page }) => {
+  await enterDemo(page);
+  await page.evaluate(() => { history.pushState({}, "", "/cong-van-dnu"); dispatchEvent(new PopStateEvent("popstate")); });
+  const pdf = Buffer.from("%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n");
+  await page.locator("#file-input").setInputFiles([{ name: "cv-a.pdf", mimeType: "application/pdf", buffer: pdf }, { name: "cv-b.pdf", mimeType: "application/pdf", buffer: Buffer.concat([pdf, Buffer.from("b")]) }]);
+  await expect(page.getByText("Đã lưu", { exact: true })).toHaveCount(2);
+  const fill = async (file: string, subject: string, number: string, deadline: string) => {
+    await page.getByRole("row").filter({ hasText: file }).getByRole("button", { name: "Chi tiết" }).click();
+    await page.getByLabel("Trích yếu").fill(subject);
+    await page.getByLabel("Số ký hiệu").fill(number);
+    await page.getByLabel("Hạn thực hiện (tạo việc + nhắc)").fill(deadline);
+    await page.getByRole("button", { name: "Lưu thông tin" }).click();
+    await page.getByRole("button", { name: "Thu gọn chi tiết" }).click();
+  };
+  await fill("cv-a.pdf", "Công văn V/v rà soát đề cương học phần", "2311/ĐHĐN", "2026-11-20");
+  await fill("cv-b.pdf", "Thông báo tuyển sinh thạc sĩ", "45/TB", "2026-12-20");
+
+  // Accent-insensitive search, then the advanced panel; filters live in the URL.
+  await page.getByPlaceholder(/Tìm trích yếu/).fill("de cuong");
+  await expect(page.getByRole("row").filter({ hasText: "rà soát đề cương" })).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: "tuyển sinh thạc sĩ" })).toHaveCount(0);
+  await page.getByPlaceholder(/Tìm trích yếu/).fill("");
+  await page.getByRole("button", { name: /Tìm nâng cao/ }).click();
+  await page.getByRole("search").getByLabel("Hạn xử lý").selectOption("overdue");
+  await expect(page).toHaveURL(/han=overdue/);
+  const overdue = page.getByRole("row").filter({ hasText: "rà soát đề cương" });
+  await expect(overdue).toBeVisible();
+  await expect(overdue.getByText(/quá hạn \d+ ngày/)).toBeVisible();
+  await expect(page.getByRole("row").filter({ hasText: "tuyển sinh thạc sĩ" })).toHaveCount(0);
+  await page.getByRole("search").getByRole("button", { name: "Xoá bộ lọc" }).click();
+
+  // "Chỉ lưu tham khảo" on the other one; nhật ký on the first.
+  const b = page.getByRole("row").filter({ hasText: "tuyển sinh thạc sĩ" });
+  await b.getByRole("button", { name: "Chi tiết" }).click();
+  await page.getByLabel("Trạng thái xử lý").selectOption("reference");
+  await expect(b.getByText("Chỉ lưu")).toBeVisible();
+  await page.getByRole("button", { name: "Thu gọn chi tiết" }).click();
+  await overdue.getByRole("button", { name: "Chi tiết" }).click();
+  await page.getByLabel("Ghi chép xử lý").fill("Đã nộp đề cương cho Phòng Đào tạo");
+  await page.getByRole("button", { name: "Ghi", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Nhật ký xử lý" }).getByText("Đã nộp đề cương cho Phòng Đào tạo")).toBeVisible();
+
+  const dl = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Xuất sổ" }).click();
+  const file = await dl;
+  expect(file.suggestedFilename()).toMatch(/^so-cong-van-den-.*\.csv$/);
+  const csv = (await (await import("node:fs/promises")).readFile((await file.path())!, "utf8"));
+  expect(csv).toContain("2311/ĐHĐN");
+  expect(csv).toContain("Chỉ lưu tham khảo");
+  expect(csv).toContain("Đã nộp đề cương cho Phòng Đào tạo");
+});
