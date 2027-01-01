@@ -150,6 +150,13 @@ test("DNU: upload a PDF in DEMO, set a deadline → task, open the in-app viewer
   await page.getByRole("button", { name: "Đóng trình xem" }).click();
   await page.evaluate(() => { history.pushState({}, "", "/viec-can-lam"); dispatchEvent(new PopStateEvent("popstate")); });
   await expect(page.getByText("Hạn công văn: Nộp đề cương chi tiết học phần")).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "Hoàn thành: Hạn công văn: Nộp đề cương chi tiết học phần" })).not.toBeChecked();
+  // "Đã xong" next to the deadline closes the deadline task too, so it stops reminding.
+  await page.evaluate(() => { history.pushState({}, "", "/cong-van-dnu"); dispatchEvent(new PopStateEvent("popstate")); });
+  await page.getByRole("button", { name: "Đã xong: Nộp đề cương chi tiết học phần" }).click();
+  await expect(page.getByRole("row").filter({ hasText: "Nộp đề cương chi tiết học phần" }).getByText("✓ Đã xong")).toBeVisible();
+  await page.evaluate(() => { history.pushState({}, "", "/viec-can-lam"); dispatchEvent(new PopStateEvent("popstate")); });
+  await expect(page.getByRole("checkbox", { name: "Hoàn thành: Hạn công văn: Nộp đề cương chi tiết học phần" })).toBeChecked();
 });
 
 test("DNU: group tab shows a topic tree; owner adds a group and marks a document handled", async ({ page }) => {

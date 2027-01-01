@@ -559,7 +559,7 @@ describe("DNU documents: upload, AI extraction, deadlines, reminders", () => {
     await call(store, e, "PATCH", `/api/docs/${id}`, { done: true });
     const d = (await store.get<PrivateDocument>(COL.privateDocs("owner-1"), id))!.data;
     expect(d).toMatchObject({ subject: "Nộp đề cương", deadline: "2026-12-10", notes: "gấp", category: "Đào tạo và Giảng dạy", done: true });
-    expect((await store.get<{ status: string }>(COL.tasks("owner-1"), `task_doc_${id}`))!.data.status).toBe("todo");
+    expect((await store.get<{ status: string }>(COL.tasks("owner-1"), `task_doc_${id}`))!.data.status).toBe("done"); // "đã xử lý" closes the deadline task (it used to stay open and keep reminding)
   });
 
   it("a document deadline becomes a task and reminds once the day before and on the day", async () => {
@@ -1411,5 +1411,50 @@ describe("Bản tin tuần: Monday cron scores last week's public items and push
     const again = await cronTick(store, e, new Date(monday.getTime() + 600_000), f);
     expect(again.weekly).toBeNull();
     expect(calls).toBe(1);
+  });
+});
+
+describe("Công văn đã xử lý: closes its deadline tasks and stops reminders", () => {
+  const base = (id: string, over: Partial<PrivateDocument> = {}): PrivateDocument => ({ v: 1, id, uid: "owner-1", driveFileId: "f", fileName: `${id}.pdf`, mimeType: "application/pdf", sizeBytes: 10, sha256: "b".repeat(64), classification: "internal", cloudAiAuthorized: false, category: null, topic: null, done: false, receivedDate: null, schoolYear: null, textRead: null, year: null, unit: null, issuer: null, number: "12/KH", signatory: null, issuedDate: null, subject: `Kế hoạch ${id}`, deadline: null, notes: null, extraction: null, uploadState: "stored", ocrState: "not_needed", archived: false, source: "upload", driveUrl: null, sourceFileId: null, sharedBy: null, aiRequested: false, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString(), ...over }) as PrivateDocument;
+  const task = (id: string, docId: string, status: Task["status"] = "todo"): Task => ({ v: 1, id, uid: "owner-1", title: `Việc ${id}`, notes: null, dueDate: "2026-11-20", priority: "high", status, snoozedUntil: null, evidenceItemIds: [docId], origin: "owner", createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() });
+  const e = env();
+
+  it("marking the document done closes the mirror and AI tasks and silences pending reminders; reopening restores", async () => {
+    const store = new MemoryStore();
+    await store.commit([{ type: "set", col: COL.privateDocs("owner-1"), id: "d1", data: base("d1") as never }]);
+    await call(store, e, "PATCH", "/api/docs/d1", { deadline: "2026-11-20" });
+    await store.commit([
+      { type: "set", col: COL.tasks("owner-1"), id: "task_ai1", data: task("task_ai1", "d1") as never },
+      { type: "set", col: COL.tasks("owner-1"), id: "task_prop", data: task("task_prop", "d1", "proposed") as never },
+      { type: "set", col: COL.tasks("owner-1"), id: "task_other", data: task("task_other", "zz") as never },
+    ]);
+    await cronTick(store, e, NOW);
+    const notes = () => store.query<{ id: string; readAt: string | null }>(COL.notifications("owner-1"), { limit: 50 });
+    expect((await notes()).filter((n) => n.id.startsWith("task_task_doc_d1_")).length).toBe(1);
+
+    await call(store, e, "PATCH", "/api/docs/d1", { done: true });
+    const st = async (id: string) => (await store.get<Task>(COL.tasks("owner-1"), id))!.data.status;
+    expect([await st("task_doc_d1"), await st("task_ai1"), await st("task_prop"), await st("task_other")]).toEqual(["done", "done", "dismissed", "todo"]);
+    expect((await notes()).filter((n) => n.id.startsWith("task_task_doc_d1_")).every((n) => n.readAt)).toBe(true);
+    const later = new Date(NOW.getTime() + 86_400_000);
+    await cronTick(store, e, later);
+    expect((await notes()).filter((n) => n.id.startsWith("task_task_doc_d1_")).length).toBe(1); // no new overdue reminder
+
+    await call(store, e, "PATCH", "/api/docs/d1", { done: false });
+    expect(await st("task_doc_d1")).toBe("todo");
+  });
+
+  it("ticking the deadline task marks the document; a document marked earlier is repaired by the cron", async () => {
+    const store = new MemoryStore();
+    await store.commit([{ type: "set", col: COL.privateDocs("owner-1"), id: "d2", data: base("d2") as never }]);
+    await call(store, e, "PATCH", "/api/docs/d2", { deadline: "2026-11-20" });
+    await call(store, e, "PATCH", "/api/tasks/task_doc_d2", { status: "done" });
+    expect((await store.get<PrivateDocument>(COL.privateDocs("owner-1"), "d2"))!.data.done).toBe(true);
+
+    // Older versions left the task open when the document was marked done.
+    await store.commit([{ type: "set", col: COL.privateDocs("owner-1"), id: "d3", data: base("d3", { done: true, deadline: "2026-11-20" }) as never }, { type: "set", col: COL.tasks("owner-1"), id: "task_doc_d3", data: task("task_doc_d3", "d3") as never }]);
+    await cronTick(store, e, NOW);
+    expect((await store.get<Task>(COL.tasks("owner-1"), "task_doc_d3"))!.data.status).toBe("done");
+    expect((await store.query<{ id: string }>(COL.notifications("owner-1"), { limit: 50 })).some((n) => n.id.includes("d3"))).toBe(false);
   });
 });

@@ -133,7 +133,7 @@ export function TasksPage() {
   const [title, setTitle] = useState("");
   const [due, setDue] = useState("");
   const [prio, setPrio] = useState<Task["priority"]>("normal");
-  const inv = () => qc.invalidateQueries({ queryKey: ["tasks"] });
+  const inv = () => { void qc.invalidateQueries({ queryKey: ["tasks"] }); void qc.invalidateQueries({ queryKey: ["docs"] }); void qc.invalidateQueries({ queryKey: ["notifications"] }); };
   const create = useMutation({ mutationFn: () => post("/api/tasks", { title, dueDate: due || null, priority: prio }), onSuccess: () => { setTitle(""); setDue(""); void inv(); } });
   const upd = useMutation({ mutationFn: ({ id, b }: { id: string; b: Partial<Task> }) => patch(`/api/tasks/${id}`, b), onSuccess: inv });
   const remove = useMutation({ mutationFn: (id: string) => del(`/api/tasks/${id}`), onSuccess: inv });
